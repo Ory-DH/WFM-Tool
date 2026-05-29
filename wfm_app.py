@@ -17,21 +17,18 @@ class WFMApp(ctk.CTk):
         super().__init__()
 
         self.title("WFM SLA Outlook - Advanced Engine")
-        self.geometry("1400x900")
+        self.geometry("1450x900")
         
-        # Grid Layout
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        # ---------------- SIDEBAR ---------------- #
-        self.sidebar_frame = ctk.CTkFrame(self, width=300, corner_radius=0)
+        self.sidebar_frame = ctk.CTkFrame(self, width=320, corner_radius=0)
         self.sidebar_frame.grid(row=0, column=0, sticky="nsew")
-        self.sidebar_frame.grid_rowconfigure(9, weight=1)
+        self.sidebar_frame.grid_rowconfigure(10, weight=1)
         
         self.logo_label = ctk.CTkLabel(self.sidebar_frame, text="WFM Studio Optimizer", font=ctk.CTkFont(size=20, weight="bold"))
         self.logo_label.grid(row=0, column=0, padx=20, pady=(20, 10))
         
-        # File Selectors
         self.fct_path = ctk.StringVar()
         self.btn_fct = ctk.CTkButton(self.sidebar_frame, text="Load Forecast (Excel)", command=self.load_fct)
         self.btn_fct.grid(row=1, column=0, padx=20, pady=10)
@@ -39,20 +36,25 @@ class WFMApp(ctk.CTk):
         self.lbl_fct = ctk.CTkLabel(self.sidebar_frame, textvariable=self.fct_path, font=ctk.CTkFont(size=10), text_color="gray")
         self.lbl_fct.grid(row=2, column=0, padx=20, pady=(0, 10))
 
-        self.sch_path = ctk.StringVar()
-        self.btn_sch = ctk.CTkButton(self.sidebar_frame, text="Load Schedule (TXT)", command=self.load_sch)
+        self.sch_paths = []
+        self.sch_path_var = ctk.StringVar(value="No schedules loaded")
+        self.btn_sch = ctk.CTkButton(self.sidebar_frame, text="Load Schedules (TXT/CSV)", command=self.load_sch)
         self.btn_sch.grid(row=3, column=0, padx=20, pady=10)
         
-        self.lbl_sch = ctk.CTkLabel(self.sidebar_frame, textvariable=self.sch_path, font=ctk.CTkFont(size=10), text_color="gray")
+        self.lbl_sch = ctk.CTkLabel(self.sidebar_frame, textvariable=self.sch_path_var, font=ctk.CTkFont(size=10), text_color="gray")
         self.lbl_sch.grid(row=4, column=0, padx=20, pady=(0, 20))
 
-        # Modifiers Segment
-        self.lbl_mod = ctk.CTkLabel(self.sidebar_frame, text="Global Modifiers", font=ctk.CTkFont(size=14, weight="bold"))
-        self.lbl_mod.grid(row=5, column=0, padx=20, pady=10)
+        # Target Market Selector
+        ctk.CTkLabel(self.sidebar_frame, text="Target Market:", font=ctk.CTkFont(weight="bold")).grid(row=5, column=0, pady=(10, 0))
+        self.target_market_var = ctk.StringVar(value="All")
+        self.opt_market = ctk.CTkOptionMenu(self.sidebar_frame, values=["All", "FR", "UK", "ES", "IT"], variable=self.target_market_var)
+        self.opt_market.grid(row=6, column=0, padx=20, pady=(5, 20))
 
-        # Sub-frame for modifiers
+        self.lbl_mod = ctk.CTkLabel(self.sidebar_frame, text="Global Modifiers", font=ctk.CTkFont(size=14, weight="bold"))
+        self.lbl_mod.grid(row=7, column=0, padx=20, pady=10)
+
         self.mod_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
-        self.mod_frame.grid(row=6, column=0, padx=20, pady=0, sticky="ew")
+        self.mod_frame.grid(row=8, column=0, padx=20, pady=0, sticky="ew")
         self.mod_frame.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(self.mod_frame, text="Volume Mod (%):").grid(row=0, column=0, sticky="w", pady=5)
@@ -60,36 +62,16 @@ class WFMApp(ctk.CTk):
         self.entry_vol_mod.insert(0, "0")
         self.entry_vol_mod.grid(row=0, column=1, pady=5, sticky="e")
 
-        ctk.CTkLabel(self.mod_frame, text="AHT Mod (%):").grid(row=1, column=0, sticky="w", pady=5)
-        self.entry_aht_mod = ctk.CTkEntry(self.mod_frame, width=80)
-        self.entry_aht_mod.insert(0, "0")
-        self.entry_aht_mod.grid(row=1, column=1, pady=5, sticky="e")
-        
-        ctk.CTkLabel(self.mod_frame, text="AHT Override (sec):").grid(row=2, column=0, sticky="w", pady=5)
-        self.entry_aht_over = ctk.CTkEntry(self.mod_frame, width=80, placeholder_text="e.g. 750")
-        self.entry_aht_over.grid(row=2, column=1, pady=5, sticky="e")
-
-        ctk.CTkLabel(self.mod_frame, text="Chat Concurrency:").grid(row=3, column=0, sticky="w", pady=5)
-        self.entry_chat_conc = ctk.CTkEntry(self.mod_frame, width=80)
-        self.entry_chat_conc.insert(0, "2.0")
-        self.entry_chat_conc.grid(row=3, column=1, pady=5, sticky="e")
-
-        ctk.CTkLabel(self.mod_frame, text="Email Target Occ (%):").grid(row=4, column=0, sticky="w", pady=5)
-        self.entry_email_occ = ctk.CTkEntry(self.mod_frame, width=80)
-        self.entry_email_occ.insert(0, "85")
-        self.entry_email_occ.grid(row=4, column=1, pady=5, sticky="e")
-
-        ctk.CTkLabel(self.mod_frame, text="Unplanned Absence (%):").grid(row=5, column=0, sticky="w", pady=5)
+        ctk.CTkLabel(self.mod_frame, text="Unplanned Absence (%):").grid(row=1, column=0, sticky="w", pady=5)
         self.entry_absence = ctk.CTkEntry(self.mod_frame, width=80)
         self.entry_absence.insert(0, "5")
-        self.entry_absence.grid(row=5, column=1, pady=5, sticky="e")
+        self.entry_absence.grid(row=1, column=1, pady=5, sticky="e")
         
-        # Action Buttons
         self.chk_backoffice = ctk.CTkCheckBox(self.sidebar_frame, text="Include Backoffice as Active")
-        self.chk_backoffice.grid(row=7, column=0, padx=20, pady=20)
+        self.chk_backoffice.grid(row=9, column=0, padx=20, pady=20)
 
         self.btn_run = ctk.CTkButton(self.sidebar_frame, text="Run SLA Outlook", command=self.run_simulation, fg_color="green", hover_color="darkgreen")
-        self.btn_run.grid(row=8, column=0, padx=20, pady=20)
+        self.btn_run.grid(row=10, column=0, padx=20, pady=20)
 
         # ---------------- MAIN CONTENT (TABS) ---------------- #
         self.tabview = ctk.CTkTabview(self)
@@ -114,46 +96,57 @@ class WFMApp(ctk.CTk):
     def setup_market_config_tab(self):
         self.tab_market.grid_columnconfigure(0, weight=1)
         
-        lbl = ctk.CTkLabel(self.tab_market, text="Market Operating Hours", font=ctk.CTkFont(size=20, weight="bold"))
+        lbl = ctk.CTkLabel(self.tab_market, text="Market Global Constraints", font=ctk.CTkFont(size=20, weight="bold"))
         lbl.grid(row=0, column=0, sticky="w", padx=10, pady=10)
 
-        msg = ctk.CTkLabel(self.tab_market, text="Configure opening and closing times (HH:MM).\nEmail remains 24/7 automatically.", justify="left", text_color="gray")
+        msg = ctk.CTkLabel(self.tab_market, text="Configure target AHT, Concurrency, Occupancy, and Opening times per market.\nEmail remains 24/7 automatically.", justify="left", text_color="gray")
         msg.grid(row=1, column=0, sticky="w", padx=10, pady=(0, 20))
 
         header_frame = ctk.CTkFrame(self.tab_market, fg_color="transparent")
         header_frame.grid(row=2, column=0, sticky="ew", padx=10)
-        header_frame.grid_columnconfigure((0,1,2,3,4), weight=1)
+        header_frame.grid_columnconfigure(tuple(range(9)), weight=1)
 
-        headers = ["Market", "Weekday Open", "Weekday Close", "Weekend Open", "Weekend Close"]
+        headers = ["Market", "Wkdy Open", "Wkdy Close", "Wknd Open", "Wknd Close", "Phone AHT(m)", "Chat AHT(m)", "Chat Conc", "Occ (%)"]
         for col, text in enumerate(headers):
             ctk.CTkLabel(header_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, pady=5)
 
         self.market_vars = {}
         target_markets = [
-            ("FR", "07:00", "22:00", "07:00", "22:00"),
-            ("UK", "07:30", "22:00", "07:30", "22:00"),
-            ("ES", "07:30", "22:30", "07:30", "18:00"),
-            ("IT", "07:30", "22:00", "07:30", "18:00")
+            ("FR", "07:00", "22:00", "07:00", "22:00", "12", "15", "2", "85"),
+            ("UK", "07:30", "22:00", "07:30", "22:00", "10", "14", "2", "85"),
+            ("ES", "07:30", "22:30", "07:30", "18:00", "11", "13", "1.5", "85"),
+            ("IT", "07:30", "22:00", "07:30", "18:00", "11", "13", "2", "85")
         ]
 
         self.markets_frame = ctk.CTkFrame(self.tab_market, fg_color="transparent")
         self.markets_frame.grid(row=3, column=0, sticky="ew", padx=10)
-        self.markets_frame.grid_columnconfigure((0,1,2,3,4), weight=1)
+        self.markets_frame.grid_columnconfigure(tuple(range(9)), weight=1)
 
-        for i, (mkt, wd_o, wd_c, we_o, we_c) in enumerate(target_markets):
+        for i, (mkt, wd_o, wd_c, we_o, we_c, pt, ct, cc, occ) in enumerate(target_markets):
             ctk.CTkLabel(self.markets_frame, text=mkt).grid(row=i, column=0, pady=10)
             
             v_wdo = ctk.StringVar(value=wd_o)
             v_wdc = ctk.StringVar(value=wd_c)
             v_weo = ctk.StringVar(value=we_o)
             v_wec = ctk.StringVar(value=we_c)
+            v_pt = ctk.StringVar(value=pt)
+            v_ct = ctk.StringVar(value=ct)
+            v_cc = ctk.StringVar(value=cc)
+            v_occ = ctk.StringVar(value=occ)
             
-            ctk.CTkEntry(self.markets_frame, textvariable=v_wdo, width=80).grid(row=i, column=1)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_wdc, width=80).grid(row=i, column=2)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_weo, width=80).grid(row=i, column=3)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_wec, width=80).grid(row=i, column=4)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wdo, width=70).grid(row=i, column=1, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wdc, width=70).grid(row=i, column=2, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_weo, width=70).grid(row=i, column=3, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wec, width=70).grid(row=i, column=4, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_pt, width=70).grid(row=i, column=5, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_ct, width=70).grid(row=i, column=6, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_cc, width=70).grid(row=i, column=7, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_occ, width=70).grid(row=i, column=8, padx=5)
 
-            self.market_vars[mkt] = {"wd_o": v_wdo, "wd_c": v_wdc, "we_o": v_weo, "we_c": v_wec}
+            self.market_vars[mkt] = {
+                "wd_o": v_wdo, "wd_c": v_wdc, "we_o": v_weo, "we_c": v_wec,
+                "ph_aht": v_pt, "ch_aht": v_ct, "ch_conc": v_cc, "occ": v_occ
+            }
             
     def load_fct(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel Files", "*.xlsx *.xls")])
@@ -161,9 +154,10 @@ class WFMApp(ctk.CTk):
             self.fct_path.set(file_path)
 
     def load_sch(self):
-        file_path = filedialog.askopenfilename(filetypes=[("Text/CSV Files", "*.txt *.csv")])
-        if file_path:
-            self.sch_path.set(file_path)
+        file_paths = filedialog.askopenfilenames(filetypes=[("Text/CSV Files", "*.txt *.csv")])
+        if file_paths:
+            self.sch_paths = list(file_paths)
+            self.sch_path_var.set(f"{len(self.sch_paths)} files selected")
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
@@ -327,13 +321,13 @@ class WFMApp(ctk.CTk):
     def run_simulation(self):
         self.tabview.set("Dashboard")
         fct = self.fct_path.get()
-        sch = self.sch_path.get()
-        
-        if not fct or not sch:
-            messagebox.showwarning("Warning", "Please strictly load both files to proceed.")
+        if not fct or not self.sch_paths:
+            messagebox.showwarning("Warning", "Please strictly load both forecast file and schedule file(s) to proceed.")
             return
             
         try:
+            target_market = self.target_market_var.get()
+
             market_hours = {}
             for mkt, vars in self.market_vars.items():
                 market_hours[mkt] = {
@@ -342,42 +336,74 @@ class WFMApp(ctk.CTk):
                 }
 
             vol_mod = float(self.entry_vol_mod.get()) / 100.0
-            aht_mod = float(self.entry_aht_mod.get()) / 100.0
-            try: aht_over = float(self.entry_aht_over.get())
-            except: aht_over = None
-            chat_conc = float(self.entry_chat_conc.get())
-            email_occ = float(self.entry_email_occ.get()) / 100.0
             abs_mod = float(self.entry_absence.get()) / 100.0
 
             # Execute Core Parsers
             df_forecast = self.parse_fct(fct)
-            df_sch_raw = self.parse_verint_schedule(sch)
+            
+            # Parse all schedules
+            dfs_sch = []
+            for sp in self.sch_paths:
+                dfs_sch.append(self.parse_verint_schedule(sp))
+            df_sch_raw = pd.concat(dfs_sch, ignore_index=True)
+
+            # Filter Schedule by Target Market
+            if target_market != 'All':
+                df_sch_raw = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains(target_market, na=False, case=False)]
+                df_forecast = df_forecast[df_forecast['Market'] == target_market]
+            else:
+                df_sch_raw = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains('FR|UK|ES|IT', na=False, case=False)]
+
             df_supply = self.process_supply_fte(df_sch_raw)
 
             # Merge Data
             if not df_supply.empty and not df_forecast.empty:
                 df_merged = pd.merge(df_forecast, df_supply, on=['Interval', 'Market', 'Channel'], how='outer').fillna(0)
             else:
-                messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed.")
+                messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
                 return
 
             sla_results = []
             for _, row in df_merged.iterrows():
+                mkt = row['Market']
+                chn = row['Channel']
+                dt = row['Interval']
+                
                 vol = row.get('Volume', 0.0) * (1 + vol_mod)
-                aht = aht_over if aht_over else (row.get('AHT', 0.0) * (1 + aht_mod))
-                fte = row.get('FTE', 0.0) * (1 - abs_mod)
+                aht = row.get('AHT', 0.0)
+
+                # Fetch Market Multipliers dynamically
+                if mkt in self.market_vars:
+                    mvars = self.market_vars[mkt]
+                    if chn == 'Phone':
+                        val = mvars["ph_aht"].get()
+                        if val.strip(): aht = float(val) * 60.0 # Convert minutes to sec
+                    elif chn == 'Chat':
+                        val = mvars["ch_aht"].get()
+                        if val.strip(): aht = float(val) * 60.0
+                    
+                    try: chat_conc = float(mvars["ch_conc"].get())
+                    except: chat_conc = 2.0
+                    try: occ = float(mvars["occ"].get()) / 100.0
+                    except: occ = 0.85
+                else:
+                    chat_conc = 2.0
+                    occ = 0.85
+
+                # Actual in-chair productive FTE factoring absence and occupancy target
+                fte = row.get('FTE', 0.0) * (1 - abs_mod) * occ
                 
                 if fte <= 0 and vol <= 0:
                     sla = 1.0
                 elif fte <= 0 and vol > 0:
                     sla = 0.0
                 else:
-                    if row['Channel'] == 'Phone':
+                    if chn == 'Phone':
                         sla = self.erlang_c_sla(fte, vol, aht, target_time=60, interval_sec=900)
-                    elif row['Channel'] == 'Chat':
+                    elif chn == 'Chat':
                         sla = self.erlang_c_sla(fte, vol / chat_conc, aht, target_time=30, interval_sec=900)
-                    elif row['Channel'] == 'Email':
-                        req_fte = ((vol * aht) / 900.0) / email_occ
+                    elif chn == 'Email':
+                        req_fte = ((vol * aht) / 900.0)
                         sla = min(1.0, fte / req_fte) if req_fte > 0 else 1.0
                     else:
                         sla = 1.0
@@ -385,7 +411,7 @@ class WFMApp(ctk.CTk):
 
             df_merged['SLA'] = sla_results
             
-            # Apply Market Working Hours Filter
+            # Apply Market Working Hours Filter (Emails stay 24h)
             valid_rows = []
             for _, row in df_merged.iterrows():
                 is_val = True
@@ -401,13 +427,30 @@ class WFMApp(ctk.CTk):
             
             df_merged = df_merged[valid_rows]
 
-            # Aggregate to 30 Min Blocks
-            df_merged['30min'] = df_merged['Interval'].dt.floor('30min').dt.strftime('%H:%M')
-            df_merged['Market_Channel'] = df_merged['Market'] + " " + df_merged['Channel']
+            # ---------------- PLOT PROCESSING ---------------- #
+            # Remove Email from Heatmap Plotting per request, but keep it for daily SLA sum? 
+            # The prompt requested: "The email SLA column can be completely deleted"
+            df_plot = df_merged[df_merged['Channel'] != 'Email'].copy()
+            df_plot['Market_Channel'] = df_plot['Market'] + " " + df_plot['Channel']
             
-            heatmap_df = df_merged.groupby(['30min', 'Market_Channel'])['SLA'].mean().unstack(level=1).fillna(0)
+            # Calculate Daily SLA row
+            daily_slas = []
+            for mc, group in df_plot.groupby('Market_Channel'):
+                vol_sum = group['Volume'].sum()
+                if vol_sum > 0:
+                    val = np.average(group['SLA'], weights=group['Volume'])
+                else:
+                    val = group['SLA'].mean()
+                daily_slas.append({'30min': 'Daily SLA', 'Market_Channel': mc, 'SLA': val})
+
+            df_plot['30min'] = df_plot['Interval'].dt.floor('30min').dt.strftime('%H:%M')
             
-            self.render_heatmap(heatmap_df)
+            heatmap_df = df_plot.groupby(['30min', 'Market_Channel'])['SLA'].mean().unstack(level=1).fillna(0)
+            
+            daily_df = pd.DataFrame(daily_slas).set_index(['30min', 'Market_Channel'])['SLA'].unstack(level=1).fillna(0)
+            heatmap_full = pd.concat([daily_df, heatmap_df])
+            
+            self.render_heatmap(heatmap_full)
 
         except Exception as e:
             messagebox.showerror("Simulation Error", str(e))
@@ -420,7 +463,7 @@ class WFMApp(ctk.CTk):
             return
 
         fig, ax = plt.subplots(figsize=(10, 6), facecolor="#2b2b2b")
-        ax.set_facecolor("#2b2b2b")
+        ax.set_facecolor="#2b2b2b")
 
         data = df.to_numpy()
         y_labels = df.index.tolist()
@@ -439,13 +482,18 @@ class WFMApp(ctk.CTk):
             for j in range(len(x_labels)):
                 val = data[i, j] * 100
                 if val > 0:
-                    ax.text(j, i, f"{val:.1f}%", ha="center", va="center", color="black" if val > 80 else "white", fontsize=9, fontweight='bold')
+                    fw = "bold" if y_labels[i] == 'Daily SLA' else "normal"
+                    ax.text(j, i, f"{val:.1f}%", ha="center", va="center", color="black" if val > 80 else "white", fontsize=9, fontweight=fw)
 
         ax.spines[:].set_visible(False)
         ax.set_xticks(np.arange(data.shape[1]+1)-.5, minor=True)
         ax.set_yticks(np.arange(data.shape[0]+1)-.5, minor=True)
         ax.grid(which="minor", color="#2b2b2b", linestyle='-', linewidth=2)
         ax.tick_params(which="minor", bottom=False, left=False)
+
+        # Emphasize the Daily SLA row border if present
+        if 'Daily SLA' in y_labels:
+            ax.axhline(0.5, color="white", linewidth=2)
 
         plt.tight_layout()
 
