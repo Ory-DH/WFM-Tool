@@ -24,7 +24,7 @@ class WFMApp(ctk.CTk):
 
         self.sidebar_frame = ctk.CTkFrame(self, width=320, corner_radius=0)
         self.sidebar_frame.grid(row=0, column=0, sticky="nsew")
-        self.sidebar_frame.grid_rowconfigure(10, weight=1)
+        self.sidebar_frame.grid_rowconfigure(13, weight=1)
         
         self.logo_label = ctk.CTkLabel(self.sidebar_frame, text="WFM Studio Optimizer", font=ctk.CTkFont(size=20, weight="bold"))
         self.logo_label.grid(row=0, column=0, padx=20, pady=(20, 10))
@@ -45,16 +45,30 @@ class WFMApp(ctk.CTk):
         self.lbl_sch.grid(row=4, column=0, padx=20, pady=(0, 20))
 
         # Target Market Selector
-        ctk.CTkLabel(self.sidebar_frame, text="Target Market:", font=ctk.CTkFont(weight="bold")).grid(row=5, column=0, pady=(10, 0))
-        self.target_market_var = ctk.StringVar(value="All")
-        self.opt_market = ctk.CTkOptionMenu(self.sidebar_frame, values=["All", "FR", "UK", "ES", "IT"], variable=self.target_market_var)
-        self.opt_market.grid(row=6, column=0, padx=20, pady=(5, 20))
+        ctk.CTkLabel(self.sidebar_frame, text="Target Markets:", font=ctk.CTkFont(weight="bold")).grid(row=5, column=0, pady=(10, 0))
+        self.market_checkboxes = {}
+        mkt_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
+        mkt_frame.grid(row=6, column=0, padx=20, pady=(5, 10))
+        for i, m in enumerate(["FR", "UK", "ES", "IT"]):
+            var = ctk.BooleanVar(value=True)
+            chk = ctk.CTkCheckBox(mkt_frame, text=m, variable=var, width=50)
+            chk.grid(row=0, column=i, padx=5)
+            self.market_checkboxes[m] = var
+
+        # Date Range Selector
+        ctk.CTkLabel(self.sidebar_frame, text="Date Range (YYYY-MM-DD):", font=ctk.CTkFont(weight="bold")).grid(row=7, column=0, pady=(10, 0))
+        date_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
+        date_frame.grid(row=8, column=0, padx=20, pady=(5, 15))
+        self.entry_date_start = ctk.CTkEntry(date_frame, width=90, placeholder_text="Start")
+        self.entry_date_start.grid(row=0, column=0, padx=5)
+        self.entry_date_end = ctk.CTkEntry(date_frame, width=90, placeholder_text="End")
+        self.entry_date_end.grid(row=0, column=1, padx=5)
 
         self.lbl_mod = ctk.CTkLabel(self.sidebar_frame, text="Global Modifiers", font=ctk.CTkFont(size=14, weight="bold"))
-        self.lbl_mod.grid(row=7, column=0, padx=20, pady=10)
+        self.lbl_mod.grid(row=9, column=0, padx=20, pady=10)
 
         self.mod_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
-        self.mod_frame.grid(row=8, column=0, padx=20, pady=0, sticky="ew")
+        self.mod_frame.grid(row=10, column=0, padx=20, pady=0, sticky="ew")
         self.mod_frame.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(self.mod_frame, text="Volume Mod (%):").grid(row=0, column=0, sticky="w", pady=5)
@@ -68,10 +82,10 @@ class WFMApp(ctk.CTk):
         self.entry_absence.grid(row=1, column=1, pady=5, sticky="e")
         
         self.chk_backoffice = ctk.CTkCheckBox(self.sidebar_frame, text="Include Backoffice as Active")
-        self.chk_backoffice.grid(row=9, column=0, padx=20, pady=20)
+        self.chk_backoffice.grid(row=11, column=0, padx=20, pady=20)
 
         self.btn_run = ctk.CTkButton(self.sidebar_frame, text="Run SLA Outlook", command=self.run_simulation, fg_color="green", hover_color="darkgreen")
-        self.btn_run.grid(row=10, column=0, padx=20, pady=20)
+        self.btn_run.grid(row=12, column=0, padx=20, pady=20)
 
         # ---------------- MAIN CONTENT (TABS) ---------------- #
         self.tabview = ctk.CTkTabview(self)
@@ -158,6 +172,21 @@ class WFMApp(ctk.CTk):
         if file_paths:
             self.sch_paths = list(file_paths)
             self.sch_path_var.set(f"{len(self.sch_paths)} files selected")
+            try:
+                with open(self.sch_paths[0], 'r', encoding='utf-8') as f: lines = f.readlines()[:2000]
+                dates = []
+                for line in lines:
+                    parts = line.strip('\n').split('\t')
+                    if len(parts) == 1 and re.match(r'\d{2}/\d{2}/\d{4}', parts[0]):
+                        dates.append(datetime.strptime(parts[0], '%m/%d/%Y'))
+                if dates:
+                    min_d = min(dates).strftime('%Y-%m-%d')
+                    max_d = max(dates).strftime('%Y-%m-%d')
+                    self.entry_date_start.delete(0, 'end')
+                    self.entry_date_start.insert(0, min_d)
+                    self.entry_date_end.delete(0, 'end')
+                    self.entry_date_end.insert(0, max_d)
+            except: pass
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
@@ -326,7 +355,7 @@ class WFMApp(ctk.CTk):
             return
             
         try:
-            target_market = self.target_market_var.get()
+            target_markets = [m for m, var in self.market_checkboxes.items() if var.get()]
 
             market_hours = {}
             for mkt, vars in self.market_vars.items():
@@ -348,11 +377,9 @@ class WFMApp(ctk.CTk):
             df_sch_raw = pd.concat(dfs_sch, ignore_index=True)
 
             # Filter Schedule by Target Market
-            if target_market != 'All':
-                df_sch_raw = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains(target_market, na=False, case=False)]
-                df_forecast = df_forecast[df_forecast['Market'] == target_market]
-            else:
-                df_sch_raw = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains('FR|UK|ES|IT', na=False, case=False)]
+            m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
+            df_sch_raw = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains(m_pattern, na=False, case=False)]
+            df_forecast = df_forecast[df_forecast['Market'].isin(target_markets)]
 
             df_supply = self.process_supply_fte(df_sch_raw)
 
@@ -368,6 +395,17 @@ class WFMApp(ctk.CTk):
                 df_forecast = df_forecast.drop(columns=['Date_Str'])
 
                 df_merged = pd.merge(df_forecast, df_supply, on=['Interval', 'Market', 'Channel'], how='outer').fillna(0)
+                
+                # Filter by explicit date entries
+                start_d = self.entry_date_start.get().strip()
+                end_d = self.entry_date_end.get().strip()
+                if start_d or end_d:
+                    df_merged['Date_Str'] = df_merged['Interval'].dt.strftime('%Y-%m-%d')
+                    if start_d:
+                        df_merged = df_merged[df_merged['Date_Str'] >= start_d]
+                    if end_d:
+                        df_merged = df_merged[df_merged['Date_Str'] <= end_d]
+                    df_merged.drop(columns=['Date_Str'], inplace=True)
             else:
                 messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
                 return
@@ -447,11 +485,19 @@ class WFMApp(ctk.CTk):
             df_merged = df_merged[valid_rows]
 
             # ---------------- PLOT PROCESSING ---------------- #
-            # Calculate Daily SLA across ALL channels first (including Email)
             df_merged['Market_Channel'] = df_merged['Market'] + " " + df_merged['Channel']
             
+            # Create Overall aggregation
+            df_overall = df_merged.copy()
+            df_overall['Channel'] = 'Overall'
+            df_overall['Market_Channel'] = df_overall['Market'] + " Overall"
+            
+            # Combine Back for calculating aggregated averages properly
+            df_extended = pd.concat([df_merged, df_overall], ignore_index=True)
+            
+            # Calculate Daily SLA across ALL channels first (including Email)
             daily_slas = []
-            for mc, group in df_merged.groupby('Market_Channel'):
+            for mc, group in df_extended.groupby('Market_Channel'):
                 vol_sum = group['Volume'].sum()
                 if vol_sum > 0:
                     val = np.average(group['SLA'], weights=group['Volume'])
@@ -460,7 +506,7 @@ class WFMApp(ctk.CTk):
                 daily_slas.append({'30min': 'Daily SLA', 'Market_Channel': mc, 'SLA': val})
 
             # Now remove Email for the 30min breakdown per the prompt request
-            df_plot = df_merged[df_merged['Channel'] != 'Email'].copy()
+            df_plot = df_extended[df_extended['Channel'] != 'Email'].copy()
             df_plot['30min'] = df_plot['Interval'].dt.floor('30min').dt.strftime('%H:%M')
             
             def w_avg(x):
