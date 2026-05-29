@@ -56,13 +56,13 @@ class WFMApp(ctk.CTk):
             self.market_checkboxes[m] = var
 
         # Date Range Selector
-        ctk.CTkLabel(self.sidebar_frame, text="Date Range (YYYY-MM-DD):", font=ctk.CTkFont(weight="bold")).grid(row=7, column=0, pady=(10, 0))
+        ctk.CTkLabel(self.sidebar_frame, text="Date Range:", font=ctk.CTkFont(weight="bold")).grid(row=7, column=0, pady=(10, 0))
         date_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
         date_frame.grid(row=8, column=0, padx=20, pady=(5, 15))
-        self.entry_date_start = ctk.CTkEntry(date_frame, width=90, placeholder_text="Start")
-        self.entry_date_start.grid(row=0, column=0, padx=5)
-        self.entry_date_end = ctk.CTkEntry(date_frame, width=90, placeholder_text="End")
-        self.entry_date_end.grid(row=0, column=1, padx=5)
+        self.opt_date_start = ctk.CTkOptionMenu(date_frame, width=120, values=["Select Schedule"])
+        self.opt_date_start.grid(row=0, column=0, padx=5)
+        self.opt_date_end = ctk.CTkOptionMenu(date_frame, width=120, values=["Select Schedule"])
+        self.opt_date_end.grid(row=0, column=1, padx=5)
 
         self.lbl_mod = ctk.CTkLabel(self.sidebar_frame, text="Global Modifiers", font=ctk.CTkFont(size=14, weight="bold"))
         self.lbl_mod.grid(row=9, column=0, padx=20, pady=10)
@@ -98,14 +98,28 @@ class WFMApp(ctk.CTk):
         self.setup_market_config_tab()
 
     def setup_dashboard_tab(self):
-        self.tab_dashboard.grid_columnconfigure(0, weight=1)
+        self.tab_dashboard.grid_columnconfigure(0, weight=3)
+        self.tab_dashboard.grid_columnconfigure(1, weight=1)
         self.tab_dashboard.grid_rowconfigure(1, weight=1)
 
         self.lbl_main_title = ctk.CTkLabel(self.tab_dashboard, text="SLA Heatmap Outlook (Aggregated to 30m)", font=ctk.CTkFont(size=20, weight="bold"))
-        self.lbl_main_title.grid(row=0, column=0, sticky="w", padx=10, pady=10)
+        self.lbl_main_title.grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=10)
 
         self.plot_frame = ctk.CTkFrame(self.tab_dashboard)
         self.plot_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
+
+        self.side_summary_frame = ctk.CTkFrame(self.tab_dashboard, width=320)
+        self.side_summary_frame.grid(row=1, column=1, sticky="nsew", padx=10, pady=10)
+        self.side_summary_frame.grid_propagate(False)
+
+        lbl_side_title = ctk.CTkLabel(self.side_summary_frame, text="Daily SLA Trends", font=ctk.CTkFont(size=16, weight="bold"))
+        lbl_side_title.pack(anchor="w", padx=15, pady=10)
+
+        self.scroll_summary = ctk.CTkScrollableFrame(self.side_summary_frame, fg_color="transparent")
+        self.scroll_summary.pack(fill="both", expand=True, padx=5, pady=5)
+        
+        lbl_empty = ctk.CTkLabel(self.scroll_summary, text="No simulation results yet.\nRun the simulation to calculate.", text_color="gray")
+        lbl_empty.pack(pady=20)
 
     def setup_market_config_tab(self):
         self.tab_market.grid_columnconfigure(0, weight=1)
@@ -173,20 +187,38 @@ class WFMApp(ctk.CTk):
             self.sch_paths = list(file_paths)
             self.sch_path_var.set(f"{len(self.sch_paths)} files selected")
             try:
-                with open(self.sch_paths[0], 'r', encoding='utf-8') as f: lines = f.readlines()[:2000]
-                dates = []
-                for line in lines:
-                    parts = line.strip('\n').split('\t')
-                    if len(parts) == 1 and re.match(r'\d{2}/\d{2}/\d{4}', parts[0]):
-                        dates.append(datetime.strptime(parts[0], '%m/%d/%Y'))
-                if dates:
-                    min_d = min(dates).strftime('%Y-%m-%d')
-                    max_d = max(dates).strftime('%Y-%m-%d')
-                    self.entry_date_start.delete(0, 'end')
-                    self.entry_date_start.insert(0, min_d)
-                    self.entry_date_end.delete(0, 'end')
-                    self.entry_date_end.insert(0, max_d)
-            except: pass
+                self.update_date_menus()
+            except Exception as e:
+                messagebox.showerror("Error", f"Failed to extract dates: {str(e)}")
+
+    def extract_unique_dates(self):
+        unique_dates = set()
+        for path in self.sch_paths:
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    content = f.read()
+            except UnicodeDecodeError:
+                try:
+                    with open(path, 'r', encoding='utf-16') as f:
+                        content = f.read()
+                except:
+                    continue
+            dates_found = re.findall(r'\b\d{2}/\d{2}/\d{4}\b', content)
+            for d in dates_found:
+                try:
+                    dt = datetime.strptime(d, '%m/%d/%Y')
+                    unique_dates.add(dt.strftime('%Y-%m-%d'))
+                except:
+                    pass
+        return sorted(list(unique_dates))
+
+    def update_date_menus(self):
+        dates = self.extract_unique_dates()
+        if dates:
+            self.opt_date_start.configure(values=dates)
+            self.opt_date_start.set(dates[0])
+            self.opt_date_end.configure(values=dates)
+            self.opt_date_end.set(dates[min(len(dates)-1, 6)])
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
@@ -194,20 +226,35 @@ class WFMApp(ctk.CTk):
         if agents <= 0: return 0.0
             
         intensity = (volume * aht) / interval_sec
-        if agents <= intensity: return 0.0
         
-        inv_b = 1.0
-        for i in range(1, int(math.floor(agents)) + 1):
-            inv_b = 1.0 + inv_b * (i / intensity)
-        b = 1.0 / inv_b
+        a_floor = int(math.floor(agents))
+        a_ceil = int(math.ceil(agents))
         
-        prob_delay = b / (1 - (intensity / agents) * (1 - b))
-        prob_delay = max(0.0, min(1.0, prob_delay))
+        def calc_single_sla(num_agents):
+            if num_agents <= intensity: return 0.0
+            
+            inv_b = 1.0
+            for i in range(1, num_agents + 1):
+                inv_b = 1.0 + inv_b * (i / intensity)
+            b = 1.0 / inv_b
+            
+            prob_delay = b / (1 - (intensity / num_agents) * (1 - b))
+            prob_delay = max(0.0, min(1.0, prob_delay))
+            
+            power = -(num_agents - intensity) * (target_time / aht)
+            pr_wait_gt_target = prob_delay * math.exp(power)
+            
+            sla = 1.0 - pr_wait_gt_target
+            return max(0.0, min(1.0, sla))
+            
+        if a_floor == a_ceil:
+            return calc_single_sla(a_floor)
+            
+        sla_floor = calc_single_sla(a_floor)
+        sla_ceil = calc_single_sla(a_ceil)
         
-        power = -(agents - intensity) * (target_time / aht)
-        pr_wait_gt_target = prob_delay * math.exp(power)
-        
-        sla = 1.0 - pr_wait_gt_target
+        fraction = agents - a_floor
+        sla = sla_floor + fraction * (sla_ceil - sla_floor)
         return max(0.0, min(1.0, sla))
 
     # ---------------- PARSING ---------------- #
@@ -397,15 +444,25 @@ class WFMApp(ctk.CTk):
                 df_merged = pd.merge(df_forecast, df_supply, on=['Interval', 'Market', 'Channel'], how='outer').fillna(0)
                 
                 # Filter by explicit date entries
-                start_d = self.entry_date_start.get().strip()
-                end_d = self.entry_date_end.get().strip()
-                if start_d or end_d:
-                    df_merged['Date_Str'] = df_merged['Interval'].dt.strftime('%Y-%m-%d')
-                    if start_d:
-                        df_merged = df_merged[df_merged['Date_Str'] >= start_d]
-                    if end_d:
-                        df_merged = df_merged[df_merged['Date_Str'] <= end_d]
-                    df_merged.drop(columns=['Date_Str'], inplace=True)
+                start_d = self.opt_date_start.get().strip()
+                end_d = self.opt_date_end.get().strip()
+                if start_d == "Select Schedule" or end_d == "Select Schedule" or not start_d or not end_d:
+                    messagebox.showwarning("Warning", "Please strictly load schedule file(s) first and select a date range.")
+                    return
+                
+                start_dt = datetime.strptime(start_d, "%Y-%m-%d")
+                end_dt = datetime.strptime(end_d, "%Y-%m-%d")
+                
+                if (end_dt - start_dt).days < 0:
+                    messagebox.showerror("Error", "Start Date must be before or equal to End Date.")
+                    return
+                if (end_dt - start_dt).days >= 7:
+                    messagebox.showwarning("Warning", f"Maximum date range is 7 days. Your selection is {(end_dt - start_dt).days + 1} days. Please limit the range to 7 days or less.")
+                    return
+
+                df_merged['Date_Str'] = df_merged['Interval'].dt.strftime('%Y-%m-%d')
+                df_merged = df_merged[(df_merged['Date_Str'] >= start_d) & (df_merged['Date_Str'] <= end_d)]
+                df_merged.drop(columns=['Date_Str'], inplace=True)
             else:
                 messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
                 return
@@ -454,11 +511,14 @@ class WFMApp(ctk.CTk):
                         if req > max_occ_fte and max_occ_fte > 0:
                             sla = min(sla, max_occ_fte / req)
                     elif chn == 'Chat':
-                        sla = self.erlang_c_sla(fte, vol / chat_conc, aht, target_time=30, interval_sec=900)
-                        max_occ_fte = fte * occ
-                        req = ((vol / chat_conc) * aht) / 900.0
-                        if req > max_occ_fte and max_occ_fte > 0:
-                            sla = min(sla, max_occ_fte / req)
+                        # Scale the available fte count by concurrency to reflect true parallel capability
+                        agents_scaled = fte * chat_conc
+                        sla = self.erlang_c_sla(agents_scaled, vol, aht, target_time=30, interval_sec=900)
+                        
+                        max_occ_slots = agents_scaled * occ
+                        req = (vol * aht) / 900.0
+                        if req > max_occ_slots and max_occ_slots > 0:
+                            sla = min(sla, max_occ_slots / req)
                     elif chn == 'Email':
                         req_fte = ((vol * aht) / 900.0) / occ
                         sla = min(1.0, fte / req_fte) if req_fte > 0 else 1.0
@@ -504,6 +564,48 @@ class WFMApp(ctk.CTk):
                 else:
                     val = group['SLA'].mean()
                 daily_slas.append({'30min': 'Daily SLA', 'Market_Channel': mc, 'SLA': val})
+
+            # Calculate Daily SLA PER DATE in the selected range for the sidebar panel
+            df_extended['Date_Label'] = df_extended['Interval'].dt.strftime('%Y-%m-%d')
+            daily_by_date = {}
+            for (dt_lbl, mc), group in df_extended.groupby(['Date_Label', 'Market_Channel']):
+                vol_sum = group['Volume'].sum()
+                if vol_sum > 0:
+                    val = np.average(group['SLA'], weights=group['Volume'])
+                else:
+                    val = group['SLA'].mean()
+                if dt_lbl not in daily_by_date:
+                    daily_by_date[dt_lbl] = []
+                daily_by_date[dt_lbl].append((mc, val))
+
+            # Clear previous side summary entries
+            for widget in self.scroll_summary.winfo_children():
+                widget.destroy()
+                
+            if not daily_by_date:
+                lbl_empty = ctk.CTkLabel(self.scroll_summary, text="No simulation results yet.\nRun the simulation to calculate.", text_color="gray")
+                lbl_empty.pack(pady=20)
+            else:
+                for date_str in sorted(daily_by_date.keys()):
+                    card = ctk.CTkFrame(self.scroll_summary, fg_color="#333333" if ctk.get_appearance_mode() == "Dark" else "#e0e0e0", corner_radius=6)
+                    card.pack(fill="x", pady=6, padx=5)
+                    
+                    lbl_date = ctk.CTkLabel(card, text=date_str, font=ctk.CTkFont(size=13, weight="bold"))
+                    lbl_date.pack(anchor="w", padx=10, pady=(6, 2))
+                    
+                    items = daily_by_date[date_str]
+                    items_sorted = sorted(items, key=lambda x: (1 if "Overall" in x[0] else 0, x[0]))
+                    
+                    for channel_str, sla_val in items_sorted:
+                        row_f = ctk.CTkFrame(card, fg_color="transparent")
+                        row_f.pack(fill="x", padx=10, pady=2)
+                        
+                        lbl_chn = ctk.CTkLabel(row_f, text=channel_str, font=ctk.CTkFont(size=11))
+                        lbl_chn.pack(side="left")
+                        
+                        color = "#4CAF50" if sla_val >= 0.8 else ("#FF9800" if sla_val >= 0.6 else "#F44336")
+                        lbl_val = ctk.CTkLabel(row_f, text=f"{sla_val * 100:.1f}%", font=ctk.CTkFont(size=11, weight="bold"), text_color=color)
+                        lbl_val.pack(side="right")
 
             # Now remove Email for the 30min breakdown per the prompt request
             df_plot = df_extended[df_extended['Channel'] != 'Email'].copy()
