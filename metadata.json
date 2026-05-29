@@ -1,0 +1,8 @@
+{
+  "name": "WFM SLA Outlook Python App",
+  "description": "Standalone Python Desktop Application utilizing CustomTkinter, Pandas, and Scipy for Erlang C logic calculations and heatmap generating. Must be exported to run locally.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
