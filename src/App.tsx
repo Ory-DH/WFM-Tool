@@ -42,7 +42,7 @@ export default function App() {
             </h3>
             
             <ol className="list-decimal list-inside space-y-3 text-sm text-slate-400 ml-2">
-              <li>Click the <strong>Export</strong> button in the settings menu of this workspace to download the files (as ZIP or to GitHub).</li>
+              <li>Click the <strong>Settings (gear icon)</strong> in the top right of this page, then select <strong>Export</strong> to download the files (as ZIP or to GitHub).</li>
               <li>Extract the files locally to your preferred directory.</li>
               <li>Open your local Visual Studio Code environment (v1.122.1).</li>
               <li>Open the terminal inside the extracted directory and run the runtime commands below.</li>
@@ -54,7 +54,9 @@ export default function App() {
                 <div className="flex items-center font-mono text-sm text-indigo-300 space-x-3">
                   <Terminal className="w-4 h-4 text-slate-500" />
                   <div>
-                    <div>pip install -r requirements.txt</div>
+                    <div className="text-slate-500 mb-1"># Note: Any yellow 'PATH' warnings during pip install are completely normal and can be safely ignored.</div>
+                    <div>python -m pip install -r requirements.txt</div>
+                    <div className="text-slate-500 mt-2 mb-1"># Then run the application:</div>
                     <div>python wfm_app.py</div>
                   </div>
                 </div>

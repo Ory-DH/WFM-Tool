@@ -93,19 +93,73 @@ class WFMApp(ctk.CTk):
         self.btn_run = ctk.CTkButton(self.sidebar_frame, text="Run SLA Outlook", command=self.run_simulation, fg_color="green", hover_color="darkgreen")
         self.btn_run.grid(row=8, column=0, padx=20, pady=20)
 
-        # ---------------- MAIN CONTENT ---------------- #
-        self.main_frame = ctk.CTkFrame(self)
-        self.main_frame.grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
-        self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_rowconfigure(1, weight=1)
+        # ---------------- MAIN CONTENT (TABS) ---------------- #
+        self.tabview = ctk.CTkTabview(self)
+        self.tabview.grid(row=0, column=1, padx=20, pady=20, sticky="nsew")
 
-        self.lbl_main_title = ctk.CTkLabel(self.main_frame, text="SLA Heatmap Outlook", font=ctk.CTkFont(size=24, weight="bold"))
-        self.lbl_main_title.grid(row=0, column=0, sticky="w", padx=20, pady=20)
+        self.tab_dashboard = self.tabview.add("Dashboard")
+        self.tab_market = self.tabview.add("Market Config")
+
+        self.setup_dashboard_tab()
+        self.setup_market_config_tab()
+
+    def setup_dashboard_tab(self):
+        self.tab_dashboard.grid_columnconfigure(0, weight=1)
+        self.tab_dashboard.grid_rowconfigure(1, weight=1)
+
+        self.lbl_main_title = ctk.CTkLabel(self.tab_dashboard, text="SLA Heatmap Outlook", font=ctk.CTkFont(size=20, weight="bold"))
+        self.lbl_main_title.grid(row=0, column=0, sticky="w", padx=10, pady=10)
 
         # Plot Area
-        self.plot_frame = ctk.CTkFrame(self.main_frame)
-        self.plot_frame.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 20))
+        self.plot_frame = ctk.CTkFrame(self.tab_dashboard)
+        self.plot_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
+
+    def setup_market_config_tab(self):
+        self.tab_market.grid_columnconfigure(0, weight=1)
         
+        lbl = ctk.CTkLabel(self.tab_market, text="Market Operating Hours", font=ctk.CTkFont(size=20, weight="bold"))
+        lbl.grid(row=0, column=0, sticky="w", padx=10, pady=10)
+
+        msg = ctk.CTkLabel(self.tab_market, text="Configure opening and closing times (HH:MM).\nEmail remains 24/7 automatically.", justify="left", text_color="gray")
+        msg.grid(row=1, column=0, sticky="w", padx=10, pady=(0, 20))
+
+        # Table Header
+        header_frame = ctk.CTkFrame(self.tab_market, fg_color="transparent")
+        header_frame.grid(row=2, column=0, sticky="ew", padx=10)
+        header_frame.grid_columnconfigure((0,1,2,3,4), weight=1)
+
+        headers = ["Market", "Weekday Open", "Weekday Close", "Weekend Open", "Weekend Close"]
+        for col, text in enumerate(headers):
+            ctk.CTkLabel(header_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, pady=5)
+
+        # Market Data
+        self.market_vars = {}
+        target_markets = [
+            ("FR", "07:00", "22:00", "07:00", "22:00"),
+            ("UK", "07:30", "22:00", "07:30", "22:00"),
+            ("ES", "07:30", "22:30", "07:30", "18:00"),
+            ("IT", "07:30", "22:00", "07:30", "18:00")
+        ]
+
+        self.markets_frame = ctk.CTkFrame(self.tab_market, fg_color="transparent")
+        self.markets_frame.grid(row=3, column=0, sticky="ew", padx=10)
+        self.markets_frame.grid_columnconfigure((0,1,2,3,4), weight=1)
+
+        for i, (mkt, wd_o, wd_c, we_o, we_c) in enumerate(target_markets):
+            ctk.CTkLabel(self.markets_frame, text=mkt).grid(row=i, column=0, pady=10)
+            
+            v_wdo = ctk.StringVar(value=wd_o)
+            v_wdc = ctk.StringVar(value=wd_c)
+            v_weo = ctk.StringVar(value=we_o)
+            v_wec = ctk.StringVar(value=we_c)
+            
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wdo, width=80).grid(row=i, column=1)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wdc, width=80).grid(row=i, column=2)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_weo, width=80).grid(row=i, column=3)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wec, width=80).grid(row=i, column=4)
+
+            self.market_vars[mkt] = {"wd_o": v_wdo, "wd_c": v_wdc, "we_o": v_weo, "we_c": v_wec}
+            
     def load_fct(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel Files", "*.xlsx *.xls")])
         if file_path:
@@ -162,18 +216,23 @@ class WFMApp(ctk.CTk):
         return df_sch
 
     def run_simulation(self):
+        self.tabview.set("Dashboard")
+        
         fct = self.fct_path.get()
         sch = self.sch_path.get()
         
         if not fct or not sch:
-            messagebox.showwarning("Warning", "Please load both Forecast and Schedule files.")
-            # For demonstration without files, use mock data pipeline here if strictly needed.
-            # return
+            messagebox.showinfo("Status", "Running Visualization Mockup.\n(Please load files to process real actuals in future steps.)")
             
         try:
-            # 1. READ INPUTS
-            # df_fct = pd.read_excel(fct)
-            # df_sch = pd.read_csv(sch, sep="\t") 
+            # 1. Capture Modifiers & Settings
+            # This captures the market settings into a dictionary we will use to filter out closed hours
+            market_hours = {}
+            for mkt, vars in self.market_vars.items():
+                market_hours[mkt] = {
+                    "weekday": (vars["wd_o"].get(), vars["wd_c"].get()),
+                    "weekend": (vars["we_o"].get(), vars["we_c"].get())
+                }
 
             vol_mod = float(self.entry_vol_mod.get()) / 100.0
             aht_mod = float(self.entry_aht_mod.get()) / 100.0
@@ -184,15 +243,16 @@ class WFMApp(ctk.CTk):
             inc_bo = self.chk_backoffice.get()
 
             # 2. RUN MATHEMATICS (INTERVAL 15 MIN)
-            # - Concurrency scaling for chat: Workload = (vol * aht) / (900 * conc)
+            # - Base Workload Phone/Chat: Workload = (vol * aht) / 900
             # - Email requirement: Required FTE = ((vol * aht) / 900) / OCC
             
-            # --- MOCKING DATA FOR VISUALIZATION AS FILES NOT PROVIDED ---
-            time_blocks = pd.date_range("08:00", "20:00", freq="30min").strftime('%H:%M')
-            channels = ['UK Phone', 'UK Chat', 'FR Phone', 'FR Chat']
+            # --- MOCKING DATA FOR VISUALIZATION PROTOTYPE ---
+            # Real parsing will take the 15m intervals and mask out arrays based on the opening hours extracted above
+            time_blocks = pd.date_range("07:00", "22:30", freq="30min").strftime('%H:%M')
+            channels = ['FR Phone', 'UK Phone', 'ES Phone', 'IT Phone', 'FR Chat', 'UK Chat', 'ES Chat', 'IT Chat']
             data = np.random.uniform(0.65, 0.99, size=(len(time_blocks), len(channels)))
             
-            # Simulate applying absence, hitting SLA targets
+            # Simulate modifying UI values directly
             data = data - (abs_mod * 0.5) 
             data = np.clip(data, 0, 1)
 
