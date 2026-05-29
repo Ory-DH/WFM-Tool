@@ -42,10 +42,11 @@ export default function App() {
             </h3>
             
             <ol className="list-decimal list-inside space-y-3 text-sm text-slate-400 ml-2">
-              <li>Click the <strong>Settings (gear icon)</strong> in the top right of this page, then select <strong>Export</strong> to download the files (as ZIP or to GitHub).</li>
-              <li>Extract the files locally to your preferred directory.</li>
-              <li>Open your local Visual Studio Code environment (v1.122.1).</li>
-              <li>Open the terminal inside the extracted directory and run the runtime commands below.</li>
+              <li>Click the <strong>GitHub</strong> button in the top menu of this page, then click "Stage and commit all changes".</li>
+              <li>Go to your newly updated GitHub repository in your browser.</li>
+              <li>Click the green <strong>Code</strong> button and select <strong>Download ZIP</strong>.</li>
+              <li>Extract the ZIP and <strong>replace/overwrite</strong> your entire local project folder with the new files.</li>
+              <li>Open your local Visual Studio Code, open the terminal in the replaced folder, and run:</li>
             </ol>
             
             <div className="relative mt-4 group">
