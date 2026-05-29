@@ -463,7 +463,7 @@ class WFMApp(ctk.CTk):
             return
 
         fig, ax = plt.subplots(figsize=(10, 6), facecolor="#2b2b2b")
-        ax.set_facecolor="#2b2b2b")
+        ax.set_facecolor("#2b2b2b")
 
         data = df.to_numpy()
         y_labels = df.index.tolist()
