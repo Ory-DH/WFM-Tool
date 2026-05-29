@@ -358,6 +358,15 @@ class WFMApp(ctk.CTk):
 
             # Merge Data
             if not df_supply.empty and not df_forecast.empty:
+                # Filter Forecast strictly to Schedule dates to prevent outer-join zeroing SLA 
+                df_supply['Date_Str'] = df_supply['Interval'].dt.strftime('%Y-%m-%d')
+                valid_dt = set(df_supply['Date_Str'].unique())
+                df_supply.drop(columns=['Date_Str'], inplace=True)
+                
+                df_forecast['Date_Str'] = df_forecast['Interval'].dt.strftime('%Y-%m-%d')
+                df_forecast = df_forecast[df_forecast['Date_Str'].isin(valid_dt)]
+                df_forecast = df_forecast.drop(columns=['Date_Str'])
+
                 df_merged = pd.merge(df_forecast, df_supply, on=['Interval', 'Market', 'Channel'], how='outer').fillna(0)
             else:
                 messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
@@ -390,8 +399,8 @@ class WFMApp(ctk.CTk):
                     chat_conc = 2.0
                     occ = 0.85
 
-                # Actual in-chair productive FTE factoring absence and occupancy target
-                fte = row.get('FTE', 0.0) * (1 - abs_mod) * occ
+                # Actual in-chair productive FTE factoring absence
+                fte = row.get('FTE', 0.0) * (1 - abs_mod)
                 
                 if fte <= 0 and vol <= 0:
                     sla = 1.0
@@ -399,11 +408,21 @@ class WFMApp(ctk.CTk):
                     sla = 0.0
                 else:
                     if chn == 'Phone':
+                        # Pure Erlang logic handles occupancy limits intrinsically.
                         sla = self.erlang_c_sla(fte, vol, aht, target_time=60, interval_sec=900)
+                        # Softly bound SLA by max occupancy constraint if desired
+                        max_occ_fte = fte * occ
+                        req = (vol * aht) / 900.0
+                        if req > max_occ_fte and max_occ_fte > 0:
+                            sla = min(sla, max_occ_fte / req)
                     elif chn == 'Chat':
                         sla = self.erlang_c_sla(fte, vol / chat_conc, aht, target_time=30, interval_sec=900)
+                        max_occ_fte = fte * occ
+                        req = ((vol / chat_conc) * aht) / 900.0
+                        if req > max_occ_fte and max_occ_fte > 0:
+                            sla = min(sla, max_occ_fte / req)
                     elif chn == 'Email':
-                        req_fte = ((vol * aht) / 900.0)
+                        req_fte = ((vol * aht) / 900.0) / occ
                         sla = min(1.0, fte / req_fte) if req_fte > 0 else 1.0
                     else:
                         sla = 1.0
@@ -428,14 +447,11 @@ class WFMApp(ctk.CTk):
             df_merged = df_merged[valid_rows]
 
             # ---------------- PLOT PROCESSING ---------------- #
-            # Remove Email from Heatmap Plotting per request, but keep it for daily SLA sum? 
-            # The prompt requested: "The email SLA column can be completely deleted"
-            df_plot = df_merged[df_merged['Channel'] != 'Email'].copy()
-            df_plot['Market_Channel'] = df_plot['Market'] + " " + df_plot['Channel']
+            # Calculate Daily SLA across ALL channels first (including Email)
+            df_merged['Market_Channel'] = df_merged['Market'] + " " + df_merged['Channel']
             
-            # Calculate Daily SLA row
             daily_slas = []
-            for mc, group in df_plot.groupby('Market_Channel'):
+            for mc, group in df_merged.groupby('Market_Channel'):
                 vol_sum = group['Volume'].sum()
                 if vol_sum > 0:
                     val = np.average(group['SLA'], weights=group['Volume'])
@@ -443,9 +459,17 @@ class WFMApp(ctk.CTk):
                     val = group['SLA'].mean()
                 daily_slas.append({'30min': 'Daily SLA', 'Market_Channel': mc, 'SLA': val})
 
+            # Now remove Email for the 30min breakdown per the prompt request
+            df_plot = df_merged[df_merged['Channel'] != 'Email'].copy()
             df_plot['30min'] = df_plot['Interval'].dt.floor('30min').dt.strftime('%H:%M')
             
-            heatmap_df = df_plot.groupby(['30min', 'Market_Channel'])['SLA'].mean().unstack(level=1).fillna(0)
+            def w_avg(x):
+                return np.average(x['SLA'], weights=x['Volume']) if x['Volume'].sum() > 0 else x['SLA'].mean()
+                
+            if not df_plot.empty:
+                heatmap_df = df_plot.groupby(['30min', 'Market_Channel']).apply(w_avg, include_groups=False).unstack(level=1).fillna(0)
+            else:
+                heatmap_df = pd.DataFrame()
             
             daily_df = pd.DataFrame(daily_slas).set_index(['30min', 'Market_Channel'])['SLA'].unstack(level=1).fillna(0)
             heatmap_full = pd.concat([daily_df, heatmap_df])
