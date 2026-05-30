@@ -9,7 +9,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from tkinter import filedialog, messagebox
 from datetime import datetime, timedelta
 
-ctk.set_appearance_mode("System")
+ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
 
 class WFMApp(ctk.CTk):
@@ -515,19 +515,8 @@ class WFMApp(ctk.CTk):
                     chat_conc = 2.0
                     occ = 0.85
 
-                # Email Processing
-                email_vol = row['Volume_Email'] * (1 + vol_mod)
-                email_aht = row['AHT_Email']
-                email_fte = row['Email'] * (1 - abs_mod)
-                if email_fte <= 0 and email_vol <= 0:
-                    sla_email = 1.0
-                elif email_fte <= 0 and email_vol > 0:
-                    sla_email = 0.0
-                else:
-                    req_fte = ((email_vol * email_aht) / 900.0) / occ
-                    sla_email = min(1.0, email_fte / req_fte) if req_fte > 0 else 1.0
-                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Email', 'Volume': email_vol, 'AHT': email_aht, 'FTE': email_fte, 'SLA': sla_email})
-
+                # Email Processing is removed as per requirements
+                
                 # Phone & Chat processing with Weighted Deficit
                 phone_vol = row['Volume_Phone'] * (1 + vol_mod)
                 chat_vol = row['Volume_Chat'] * (1 + vol_mod)
@@ -569,7 +558,9 @@ class WFMApp(ctk.CTk):
                     req_p_occ = (phone_vol * phone_aht) / 900.0
                     if req_p_occ > max_occ_fte and max_occ_fte > 0:
                         sla_phone = min(sla_phone, max_occ_fte / req_p_occ)
-                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Phone', 'Volume': phone_vol, 'AHT': phone_aht, 'FTE': final_phone_fte, 'SLA': sla_phone})
+                
+                head_variance_phone = final_phone_fte - req_phone
+                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Phone', 'Volume': phone_vol, 'AHT': phone_aht, 'FTE': final_phone_fte, 'SLA': sla_phone, 'Head_Variance': head_variance_phone})
 
                 # Chat SLA
                 if final_chat_fte <= 0 and chat_vol <= 0:
@@ -583,7 +574,9 @@ class WFMApp(ctk.CTk):
                     req_c_occ = (chat_vol * chat_aht) / 900.0
                     if req_c_occ > max_occ_slots and max_occ_slots > 0:
                         sla_chat = min(sla_chat, max_occ_slots / req_c_occ)
-                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Chat', 'Volume': chat_vol, 'AHT': chat_aht, 'FTE': final_chat_fte, 'SLA': sla_chat})
+                
+                head_variance_chat = final_chat_fte - req_chat
+                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Chat', 'Volume': chat_vol, 'AHT': chat_aht, 'FTE': final_chat_fte, 'SLA': sla_chat, 'Head_Variance': head_variance_chat})
 
             df_merged = pd.DataFrame(records)
             
@@ -646,10 +639,10 @@ class WFMApp(ctk.CTk):
                 lbl_empty.pack(pady=20)
             else:
                 for date_str in sorted(daily_by_date.keys()):
-                    card = ctk.CTkFrame(self.scroll_summary, fg_color="#333333" if ctk.get_appearance_mode() == "Dark" else "#e0e0e0", corner_radius=6)
+                    card = ctk.CTkFrame(self.scroll_summary, fg_color="#ffffff", corner_radius=6)
                     card.pack(fill="x", pady=6, padx=5)
                     
-                    lbl_date = ctk.CTkLabel(card, text=date_str, font=ctk.CTkFont(size=13, weight="bold"))
+                    lbl_date = ctk.CTkLabel(card, text=date_str, font=ctk.CTkFont(size=13, weight="bold"), text_color="black")
                     lbl_date.pack(anchor="w", padx=10, pady=(6, 2))
                     
                     items = daily_by_date[date_str]
@@ -659,27 +652,33 @@ class WFMApp(ctk.CTk):
                         row_f = ctk.CTkFrame(card, fg_color="transparent")
                         row_f.pack(fill="x", padx=10, pady=2)
                         
-                        lbl_chn = ctk.CTkLabel(row_f, text=channel_str, font=ctk.CTkFont(size=11))
+                        lbl_chn = ctk.CTkLabel(row_f, text=channel_str, font=ctk.CTkFont(size=11), text_color="black")
                         lbl_chn.pack(side="left")
                         
                         color = "#4CAF50" if sla_val >= 0.8 else ("#FF9800" if sla_val >= 0.6 else "#F44336")
                         lbl_val = ctk.CTkLabel(row_f, text=f"{sla_val * 100:.1f}%", font=ctk.CTkFont(size=11, weight="bold"), text_color=color)
                         lbl_val.pack(side="right")
 
-            # Now remove Email for the 30min breakdown per the prompt request
-            df_plot = df_extended[df_extended['Channel'] != 'Email'].copy()
+            # Heatmap Processing for Over/Under Heads Variance
+            df_plot = df_extended.copy()
             df_plot['30min'] = df_plot['Interval'].dt.floor('30min').dt.strftime('%H:%M')
             
-            def w_avg(x):
-                return np.average(x['SLA'], weights=x['Volume']) if x['Volume'].sum() > 0 else x['SLA'].mean()
-                
-            if not df_plot.empty:
-                heatmap_df = df_plot.groupby(['30min', 'Market_Channel']).apply(w_avg, include_groups=False).unstack(level=1).fillna(0)
+            # Let's compute average head variance. We sum the head variance per interval, then average those over the 30min blocks.
+            variance_interval = df_plot.groupby(['Interval', '30min', 'Market_Channel'], as_index=False)['Head_Variance'].sum()
+            
+            if not variance_interval.empty:
+                heatmap_df = variance_interval.groupby(['30min', 'Market_Channel'])['Head_Variance'].mean().unstack(level=1).fillna(0)
             else:
                 heatmap_df = pd.DataFrame()
             
-            daily_df = pd.DataFrame(daily_slas).set_index(['30min', 'Market_Channel'])['SLA'].unstack(level=1).fillna(0)
-            heatmap_full = pd.concat([daily_df, heatmap_df])
+            # The top row for Daily Avg Variance
+            if not variance_interval.empty:
+                daily_var = variance_interval.groupby('Market_Channel')['Head_Variance'].mean().reset_index()
+                daily_var['30min'] = 'Daily Avg Var'
+                daily_df = daily_var.set_index(['30min', 'Market_Channel'])['Head_Variance'].unstack(level=1).fillna(0)
+                heatmap_full = pd.concat([daily_df, heatmap_df])
+            else:
+                heatmap_full = heatmap_df
             
             self.render_heatmap(heatmap_full)
 
@@ -693,38 +692,39 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.plot_frame, text="No Data to display for given range/hours.").pack(fill="both")
             return
 
-        fig, ax = plt.subplots(figsize=(10, 6), facecolor="#2b2b2b")
-        ax.set_facecolor("#2b2b2b")
+        fig, ax = plt.subplots(figsize=(10, 6), facecolor="#f5f5f5")
+        ax.set_facecolor("#ffffff")
 
         data = df.to_numpy()
         y_labels = df.index.tolist()
         x_labels = df.columns.tolist()
 
-        cax = ax.imshow(data, cmap="RdYlGn", vmin=0.6, vmax=1.0, aspect="auto")
+        cax = ax.imshow(data, cmap="RdYlGn", vmin=-5, vmax=5, aspect="auto")
 
         ax.set_xticks(np.arange(len(x_labels)))
         ax.set_yticks(np.arange(len(y_labels)))
-        ax.set_xticklabels(x_labels, color="white", fontsize=10, rotation=45, ha="left")
-        ax.set_yticklabels(y_labels, color="white", fontsize=8)
+        ax.set_xticklabels(x_labels, color="black", fontsize=10, rotation=45, ha="left")
+        ax.set_yticklabels(y_labels, color="black", fontsize=8)
         
         ax.tick_params(top=True, bottom=False, labeltop=True, labelbottom=False)
 
         for i in range(len(y_labels)):
             for j in range(len(x_labels)):
-                val = data[i, j] * 100
-                if val > 0:
-                    fw = "bold" if y_labels[i] == 'Daily SLA' else "normal"
-                    ax.text(j, i, f"{val:.1f}%", ha="center", va="center", color="black" if val > 80 else "white", fontsize=9, fontweight=fw)
+                val = data[i, j]
+                # Format to 1 decimal point for Head Variance
+                fw = "bold" if y_labels[i] == 'Daily Avg Var' else "normal"
+                color = "white" if abs(val) > 3.5 else "black"
+                ax.text(j, i, f"{val:+.1f}", ha="center", va="center", color=color, fontsize=9, fontweight=fw)
 
         ax.spines[:].set_visible(False)
         ax.set_xticks(np.arange(data.shape[1]+1)-.5, minor=True)
         ax.set_yticks(np.arange(data.shape[0]+1)-.5, minor=True)
-        ax.grid(which="minor", color="#2b2b2b", linestyle='-', linewidth=2)
+        ax.grid(which="minor", color="#e0e0e0", linestyle='-', linewidth=2)
         ax.tick_params(which="minor", bottom=False, left=False)
 
         # Emphasize the Daily SLA row border if present
-        if 'Daily SLA' in y_labels:
-            ax.axhline(0.5, color="white", linewidth=2)
+        if 'Daily Avg Var' in y_labels:
+            ax.axhline(0.5, color="black", linewidth=2)
 
         plt.tight_layout()
 
