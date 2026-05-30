@@ -3,6 +3,7 @@ import re
 import math
 import pandas as pd
 import numpy as np
+import threading
 import customtkinter as ctk
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -25,6 +26,7 @@ class WFMApp(ctk.CTk):
 
         self.sidebar_frame = ctk.CTkFrame(self, width=280, corner_radius=0)
         self.sidebar_frame.grid(row=0, column=0, sticky="ns")
+        self.sidebar_frame.grid_propagate(False)
         self.sidebar_frame.grid_rowconfigure(13, weight=1)
         
         self.logo_label = ctk.CTkLabel(self.sidebar_frame, text="WFM Studio Optimizer", font=ctk.CTkFont(size=20, weight="bold"))
@@ -34,7 +36,7 @@ class WFMApp(ctk.CTk):
         self.btn_fct = ctk.CTkButton(self.sidebar_frame, text="Load Forecast (Excel)", command=self.load_fct)
         self.btn_fct.grid(row=1, column=0, padx=20, pady=10)
         
-        self.lbl_fct = ctk.CTkLabel(self.sidebar_frame, textvariable=self.fct_path, font=ctk.CTkFont(size=10), text_color="gray")
+        self.lbl_fct = ctk.CTkLabel(self.sidebar_frame, textvariable=self.fct_path, font=ctk.CTkFont(size=10), text_color="gray", wraplength=240)
         self.lbl_fct.grid(row=2, column=0, padx=20, pady=(0, 10))
 
         self.sch_paths = []
@@ -42,7 +44,7 @@ class WFMApp(ctk.CTk):
         self.btn_sch = ctk.CTkButton(self.sidebar_frame, text="Load Schedules (TXT/CSV)", command=self.load_sch)
         self.btn_sch.grid(row=3, column=0, padx=20, pady=10)
         
-        self.lbl_sch = ctk.CTkLabel(self.sidebar_frame, textvariable=self.sch_path_var, font=ctk.CTkFont(size=10), text_color="gray")
+        self.lbl_sch = ctk.CTkLabel(self.sidebar_frame, textvariable=self.sch_path_var, font=ctk.CTkFont(size=10), text_color="gray", wraplength=240)
         self.lbl_sch.grid(row=4, column=0, padx=20, pady=(0, 20))
 
         # Target Market Selector
@@ -195,8 +197,14 @@ class WFMApp(ctk.CTk):
         self.agent_list_frame.pack(fill="both", expand=True, padx=10, pady=5)
         self.agent_checkboxes = {}
 
-        self.btn_run_tb = ctk.CTkButton(controls_frame, text="Run TB Optimizer", command=self.run_tb_optimizer)
-        self.btn_run_tb.pack(fill="x", padx=10, pady=15)
+        self.btn_run_tb_fast = ctk.CTkButton(controls_frame, text="Fast Schedule Recommendation", command=lambda: threading.Thread(target=self.run_tb_fast_thread).start())
+        self.btn_run_tb_fast.pack(fill="x", padx=10, pady=(15, 5))
+
+        self.btn_run_tb_deep = ctk.CTkButton(controls_frame, text="Deep Simulation (Thorough)", command=lambda: threading.Thread(target=self.run_tb_deep_thread).start(), fg_color="gray40")
+        self.btn_run_tb_deep.pack(fill="x", padx=10, pady=5)
+        
+        self.lbl_progress = ctk.CTkLabel(controls_frame, text="", text_color="gray")
+        self.lbl_progress.pack(pady=5)
 
         # Output Table Frame
         self.tb_output_frame = ctk.CTkFrame(self.tab_tb)
@@ -306,26 +314,37 @@ class WFMApp(ctk.CTk):
         for var in self.agent_checkboxes.values():
             var.set(val)
 
-    def run_tb_optimizer(self):
+    def run_tb_fast_thread(self):
+        self._run_tb_optimizer(mode="fast")
+
+    def run_tb_deep_thread(self):
+        self._run_tb_optimizer(mode="deep")
+
+    def _run_tb_optimizer(self, mode="deep"):
+        self.lbl_progress.configure(text=f"Starting {mode.upper()} simulation...")
         fct = self.fct_path.get()
         if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
+            self.lbl_progress.configure(text="")
             messagebox.showwarning("Warning", "Please load schedule file(s) first.")
             return
             
         start_tb = self.opt_tb_start.get()
         end_tb = self.opt_tb_end.get()
         if start_tb == "-" or end_tb == "-":
+            self.lbl_progress.configure(text="")
             messagebox.showwarning("Warning", "Please select valid TB date range.")
             return
 
         start_dt = datetime.strptime(start_tb, "%Y-%m-%d")
         end_dt = datetime.strptime(end_tb, "%Y-%m-%d")
         if (end_dt - start_dt).days < 0:
+            self.lbl_progress.configure(text="")
             messagebox.showerror("Error", "Start Date must be before or equal to End Date.")
             return
 
         selected_agents = [ag for ag, var in self.agent_checkboxes.items() if var.get()]
         if not selected_agents:
+            self.lbl_progress.configure(text="")
             messagebox.showwarning("Warning", "Please select at least one agent to pull offline.")
             return
             
@@ -338,6 +357,7 @@ class WFMApp(ctk.CTk):
                 target_markets.append(m)
                 
         if not target_markets:
+            self.lbl_progress.configure(text="")
             messagebox.showwarning("Warning", "Could not detect any valid markets for the selected agents in the schedule.")
             return
 
@@ -359,7 +379,8 @@ class WFMApp(ctk.CTk):
         results = []
         
         # Calculate daily baselines to avoid repeated full calculation
-        for d_str in tb_dates:
+        for i, d_str in enumerate(tb_dates):
+            self.lbl_progress.configure(text=f"Analyzing {d_str} ({i+1}/{len(tb_dates)})...")
             df_merged_init = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, d_str, d_str)
             if df_merged_init.empty:
                 continue
@@ -388,67 +409,131 @@ class WFMApp(ctk.CTk):
 
                 # Iterative Greedy Backfill Solver
                 if mod_sla < target_sla:
-                    shift_starts = []
-                    for h in range(6, 18):  # Business hours 06:00 to 17:30
-                        shift_starts.append(f"{h:02d}:00")
-                        shift_starts.append(f"{h:02d}:30")
-                        
                     df_sch_current = df_sch_mod.copy()
                     current_sla = mod_sla
                     
-                    for _ in range(50):
-                        if current_sla >= target_sla:
-                            break
+                    if mode == "deep":
+                        shift_starts = []
+                        for h in range(6, 18):  # Business hours 06:00 to 17:30
+                            shift_starts.append(f"{h:02d}:00")
+                            shift_starts.append(f"{h:02d}:30")
                             
-                        best_sla = -1
-                        best_start = None
-                        best_dummy_row = None
-                        
-                        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
-                        base_date_str = dt_obj.strftime("%m/%d/%Y")
-                        
-                        for st_time in shift_starts:
-                            st_dt = datetime.strptime(st_time, "%H:%M")
-                            end_dt = st_dt + timedelta(hours=9)
-                            
-                            start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
-                            end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
-                            
-                            shift_assign_str = f"{start_str} - {end_str} Phone & Chat"
-                            
-                            b1_s = st_dt + timedelta(hours=1.5)
-                            b1_e = b1_s + timedelta(minutes=15)
-                            l_s = st_dt + timedelta(hours=3.5)
-                            l_e = l_s + timedelta(hours=1)
-                            b2_s = st_dt + timedelta(hours=7.5)
-                            b2_e = b2_s + timedelta(minutes=15)
-                            
-                            events_str = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')} ; Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')} ; Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
-                            
-                            dummy_row = pd.DataFrame([{
-                                "Date": base_date_str,
-                                "Scheduling Period": target_markets[0],
-                                "Shift Assignment": shift_assign_str,
-                                "Shift Events": events_str,
-                                self.emp_col: f"Backfill_{len(backfill_shifts)}"
-                            }])
-                            
-                            df_test = pd.concat([df_sch_current, dummy_row], ignore_index=True)
-                            df_test_merged = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, d_str, d_str)
-                            test_sla = np.average(df_test_merged['SLA'], weights=df_test_merged['Volume']) if df_test_merged['Volume'].sum() > 0 else df_test_merged['SLA'].mean()
-                            
-                            if test_sla > best_sla:
-                                best_sla = test_sla
-                                best_start = st_time
-                                best_dummy_row = dummy_row
+                        for _ in range(50):
+                            if current_sla >= target_sla:
+                                break
                                 
-                        if best_start is None or best_sla <= current_sla + 0.0001:
-                            break
+                            best_sla = -1
+                            best_start = None
+                            best_dummy_row = None
                             
-                        df_sch_current = pd.concat([df_sch_current, best_dummy_row], ignore_index=True)
-                        end_time_str = (datetime.strptime(best_start, "%H:%M") + timedelta(hours=9)).strftime("%H:%M")
-                        backfill_shifts.append(f"{best_start}-{end_time_str} (Phone & Chat)")
-                        current_sla = best_sla
+                            dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                            base_date_str = dt_obj.strftime("%m/%d/%Y")
+                            
+                            for st_time in shift_starts:
+                                st_dt = datetime.strptime(st_time, "%H:%M")
+                                end_dt = st_dt + timedelta(hours=9)
+                                
+                                start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                                end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                                
+                                shift_assign_str = f"{start_str} - {end_str} Phone & Chat"
+                                
+                                b1_s = st_dt + timedelta(hours=1.5)
+                                b1_e = b1_s + timedelta(minutes=15)
+                                l_s = st_dt + timedelta(hours=3.5)
+                                l_e = l_s + timedelta(hours=1)
+                                b2_s = st_dt + timedelta(hours=7.5)
+                                b2_e = b2_s + timedelta(minutes=15)
+                                
+                                events_str = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')} ; Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')} ; Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
+                                
+                                dummy_row = pd.DataFrame([{
+                                    "Date": base_date_str,
+                                    "Scheduling Period": target_markets[0],
+                                    "Shift Assignment": shift_assign_str,
+                                    "Shift Events": events_str,
+                                    self.emp_col: f"Backfill_{len(backfill_shifts)}"
+                                }])
+                                
+                                df_test = pd.concat([df_sch_current, dummy_row], ignore_index=True)
+                                df_test_merged = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, d_str, d_str)
+                                test_sla = np.average(df_test_merged['SLA'], weights=df_test_merged['Volume']) if df_test_merged['Volume'].sum() > 0 else df_test_merged['SLA'].mean()
+                                
+                                if test_sla > best_sla:
+                                    best_sla = test_sla
+                                    best_start = st_time
+                                    best_dummy_row = dummy_row
+                                    
+                            if best_start is None or best_sla <= current_sla + 0.0001:
+                                break
+                                
+                            df_sch_current = pd.concat([df_sch_current, best_dummy_row], ignore_index=True)
+                            end_time_str = (datetime.strptime(best_start, "%H:%M") + timedelta(hours=9)).strftime("%H:%M")
+                            backfill_shifts.append(f"{best_start}-{end_time_str} (Phone & Chat)")
+                            current_sla = best_sla
+                    elif mode == "fast":
+                        df_deficit = df_merged_mod.groupby('Interval')['Head_Variance'].sum()
+                        if not df_deficit.empty:
+                            intervals = df_deficit.index
+                            deficit_array = df_deficit.values.copy()
+                            
+                            shift_len = 36
+                            shift_profile = np.ones(shift_len)
+                            shift_profile[6] = 0
+                            shift_profile[14:18] = 0
+                            shift_profile[30] = 0
+                            
+                            dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                            base_date_str = dt_obj.strftime("%m/%d/%Y")
+
+                            if len(intervals) > shift_len:
+                                for _ in range(50):
+                                    best_reduction = 0
+                                    best_start_idx = 0
+                                    best_start = None
+                                    
+                                    for start_idx in range(len(intervals) - shift_len + 1):
+                                        slice_def = deficit_array[start_idx:start_idx+shift_len]
+                                        covered = np.minimum(np.maximum(-slice_def, 0), shift_profile)
+                                        reduction = covered.sum()
+                                        
+                                        if reduction > best_reduction:
+                                            best_reduction = reduction
+                                            best_start_idx = start_idx
+                                            best_start = intervals[start_idx].strftime("%H:%M")
+                                            
+                                    if best_reduction > 1.0:
+                                        deficit_array[best_start_idx:best_start_idx+shift_len] += shift_profile
+                                        
+                                        st_dt = datetime.strptime(best_start, "%H:%M")
+                                        end_dt = st_dt + timedelta(hours=9)
+                                        start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                                        end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                                        shift_assign_str = f"{start_str} - {end_str} Phone & Chat"
+                                        
+                                        b1_s = st_dt + timedelta(hours=1.5)
+                                        b1_e = b1_s + timedelta(minutes=15)
+                                        l_s = st_dt + timedelta(hours=3.5)
+                                        l_e = l_s + timedelta(hours=1)
+                                        b2_s = st_dt + timedelta(hours=7.5)
+                                        b2_e = b2_s + timedelta(minutes=15)
+                                        events_str = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')} ; Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')} ; Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
+                                        
+                                        dummy_row = pd.DataFrame([{
+                                            "Date": base_date_str,
+                                            "Scheduling Period": target_markets[0],
+                                            "Shift Assignment": shift_assign_str,
+                                            "Shift Events": events_str,
+                                            self.emp_col: f"Backfill_{len(backfill_shifts)}"
+                                        }])
+                                        df_sch_current = pd.concat([df_sch_current, dummy_row], ignore_index=True)
+                                        backfill_shifts.append(f"{best_start}-{end_dt.strftime('%H:%M')} (Phone & Chat)")
+                                    else:
+                                        break
+                                        
+                            if backfill_shifts:
+                                df_test_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+                                current_sla = np.average(df_test_merged['SLA'], weights=df_test_merged['Volume']) if df_test_merged['Volume'].sum() > 0 else df_test_merged['SLA'].mean()
                         
                     from collections import Counter
                     counts = Counter(backfill_shifts)
@@ -490,6 +575,8 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.tb_table_frame, text=f"{res['Post-TB SLA']*100:.1f}%", text_color=post_color).grid(row=row+1, column=3, padx=10, pady=5)
             
             ctk.CTkLabel(self.tb_table_frame, text=res["Backfills"]).grid(row=row+1, column=4, padx=10, pady=5)
+            
+        self.lbl_progress.configure(text=f"Optimization completed ({mode.upper()}).")
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
