@@ -257,6 +257,20 @@ class WFMApp(ctk.CTk):
         sla = sla_floor + fraction * (sla_ceil - sla_floor)
         return max(0.0, min(1.0, sla))
 
+    def calc_req_agents(self, volume, aht, target_time, target_sla=0.80, interval_sec=900):
+        if volume <= 0: return 0.0
+        intensity = (volume * aht) / interval_sec
+        agents = max(1, int(math.floor(intensity)))
+        while True:
+            sla_val = self.erlang_c_sla(agents, volume, aht, target_time, interval_sec)
+            if sla_val >= target_sla:
+                return agents
+            agents += 1
+            if agents > intensity + 300: # Safety upper bound
+                return agents
+
+
+
     # ---------------- PARSING ---------------- #
     def parse_time_offs(self):
         return [
@@ -327,7 +341,8 @@ class WFMApp(ctk.CTk):
                     break
             
             org = str(row.get('Organization', '')).lower()
-            if "phone" in org: primary_chn = "Phone"
+            if "phone" in org and "chat" in org: primary_chn = "Dual"
+            elif "phone" in org: primary_chn = "Dual"
             elif "chat" in org: primary_chn = "Chat"
             elif "email" in org: primary_chn = "Email"
             else: primary_chn = "Backoffice"
@@ -369,6 +384,8 @@ class WFMApp(ctk.CTk):
                     if ev['start'] <= midpoint < ev['end']:
                         if any(t_off in ev['name'] for t_off in time_offs):
                             state = "OOF"
+                        elif "phone" in ev['name'] and "chat" in ev['name']:
+                            state, active_chn = "Productive", "Dual"
                         elif "phone" in ev['name']:
                             state, active_chn = "Productive", "Phone"
                         elif "chat" in ev['name']:
@@ -432,7 +449,6 @@ class WFMApp(ctk.CTk):
 
             # Merge Data
             if not df_supply.empty and not df_forecast.empty:
-                # Filter Forecast strictly to Schedule dates to prevent outer-join zeroing SLA 
                 df_supply['Date_Str'] = df_supply['Interval'].dt.strftime('%Y-%m-%d')
                 valid_dt = set(df_supply['Date_Str'].unique())
                 df_supply.drop(columns=['Date_Str'], inplace=True)
@@ -441,8 +457,6 @@ class WFMApp(ctk.CTk):
                 df_forecast = df_forecast[df_forecast['Date_Str'].isin(valid_dt)]
                 df_forecast = df_forecast.drop(columns=['Date_Str'])
 
-                df_merged = pd.merge(df_forecast, df_supply, on=['Interval', 'Market', 'Channel'], how='outer').fillna(0)
-                
                 # Filter by explicit date entries
                 start_d = self.opt_date_start.get().strip()
                 end_d = self.opt_date_end.get().strip()
@@ -460,31 +474,38 @@ class WFMApp(ctk.CTk):
                     messagebox.showwarning("Warning", f"Maximum date range is 7 days. Your selection is {(end_dt - start_dt).days + 1} days. Please limit the range to 7 days or less.")
                     return
 
-                df_merged['Date_Str'] = df_merged['Interval'].dt.strftime('%Y-%m-%d')
-                df_merged = df_merged[(df_merged['Date_Str'] >= start_d) & (df_merged['Date_Str'] <= end_d)]
-                df_merged.drop(columns=['Date_Str'], inplace=True)
+                df_supply_pivot = df_supply.pivot_table(index=['Interval', 'Market'], columns='Channel', values='FTE', aggfunc='sum').fillna(0).reset_index()
+                for c in ['Phone', 'Chat', 'Email', 'Dual']:
+                    if c not in df_supply_pivot.columns: df_supply_pivot[c] = 0.0
+
+                df_forecast_pivot = df_forecast.pivot_table(index=['Interval', 'Market'], columns='Channel', values=['Volume', 'AHT'], aggfunc='sum').fillna(0).reset_index()
+                df_forecast_pivot.columns = [f"{col[0]}_{col[1]}" if col[1] else col[0] for col in df_forecast_pivot.columns]
+                for c in ['Volume_Phone', 'Volume_Chat', 'Volume_Email', 'AHT_Phone', 'AHT_Chat', 'AHT_Email']:
+                    if c not in df_forecast_pivot.columns: df_forecast_pivot[c] = 0.0
+
+                df_sim = pd.merge(df_forecast_pivot, df_supply_pivot, on=['Interval', 'Market'], how='outer').fillna(0)
+                
+                df_sim['Date_Str'] = df_sim['Interval'].dt.strftime('%Y-%m-%d')
+                df_sim = df_sim[(df_sim['Date_Str'] >= start_d) & (df_sim['Date_Str'] <= end_d)]
+                df_sim.drop(columns=['Date_Str'], inplace=True)
             else:
                 messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
                 return
 
-            sla_results = []
-            for _, row in df_merged.iterrows():
+            records = []
+            for _, row in df_sim.iterrows():
                 mkt = row['Market']
-                chn = row['Channel']
                 dt = row['Interval']
                 
-                vol = row.get('Volume', 0.0) * (1 + vol_mod)
-                aht = row.get('AHT', 0.0)
-
                 # Fetch Market Multipliers dynamically
+                phone_aht = row['AHT_Phone']
+                chat_aht = row['AHT_Chat']
                 if mkt in self.market_vars:
                     mvars = self.market_vars[mkt]
-                    if chn == 'Phone':
-                        val = mvars["ph_aht"].get()
-                        if val.strip(): aht = float(val) * 60.0 # Convert minutes to sec
-                    elif chn == 'Chat':
-                        val = mvars["ch_aht"].get()
-                        if val.strip(): aht = float(val) * 60.0
+                    val = mvars["ph_aht"].get()
+                    if val.strip(): phone_aht = float(val) * 60.0 # Convert minutes to sec
+                    val = mvars["ch_aht"].get()
+                    if val.strip(): chat_aht = float(val) * 60.0
                     
                     try: chat_conc = float(mvars["ch_conc"].get())
                     except: chat_conc = 2.0
@@ -494,39 +515,77 @@ class WFMApp(ctk.CTk):
                     chat_conc = 2.0
                     occ = 0.85
 
-                # Actual in-chair productive FTE factoring absence
-                fte = row.get('FTE', 0.0) * (1 - abs_mod)
-                
-                if fte <= 0 and vol <= 0:
-                    sla = 1.0
-                elif fte <= 0 and vol > 0:
-                    sla = 0.0
+                # Email Processing
+                email_vol = row['Volume_Email'] * (1 + vol_mod)
+                email_aht = row['AHT_Email']
+                email_fte = row['Email'] * (1 - abs_mod)
+                if email_fte <= 0 and email_vol <= 0:
+                    sla_email = 1.0
+                elif email_fte <= 0 and email_vol > 0:
+                    sla_email = 0.0
                 else:
-                    if chn == 'Phone':
-                        # Pure Erlang logic handles occupancy limits intrinsically.
-                        sla = self.erlang_c_sla(fte, vol, aht, target_time=60, interval_sec=900)
-                        # Softly bound SLA by max occupancy constraint if desired
-                        max_occ_fte = fte * occ
-                        req = (vol * aht) / 900.0
-                        if req > max_occ_fte and max_occ_fte > 0:
-                            sla = min(sla, max_occ_fte / req)
-                    elif chn == 'Chat':
-                        # Scale the available fte count by concurrency to reflect true parallel capability
-                        agents_scaled = fte * chat_conc
-                        sla = self.erlang_c_sla(agents_scaled, vol, aht, target_time=30, interval_sec=900)
-                        
-                        max_occ_slots = agents_scaled * occ
-                        req = (vol * aht) / 900.0
-                        if req > max_occ_slots and max_occ_slots > 0:
-                            sla = min(sla, max_occ_slots / req)
-                    elif chn == 'Email':
-                        req_fte = ((vol * aht) / 900.0) / occ
-                        sla = min(1.0, fte / req_fte) if req_fte > 0 else 1.0
-                    else:
-                        sla = 1.0
-                sla_results.append(sla)
+                    req_fte = ((email_vol * email_aht) / 900.0) / occ
+                    sla_email = min(1.0, email_fte / req_fte) if req_fte > 0 else 1.0
+                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Email', 'Volume': email_vol, 'AHT': email_aht, 'FTE': email_fte, 'SLA': sla_email})
 
-            df_merged['SLA'] = sla_results
+                # Phone & Chat processing with Weighted Deficit
+                phone_vol = row['Volume_Phone'] * (1 + vol_mod)
+                chat_vol = row['Volume_Chat'] * (1 + vol_mod)
+                phone_fte_dedicated = row['Phone'] * (1 - abs_mod)
+                chat_fte_dedicated = row['Chat'] * (1 - abs_mod)
+                dual_fte = row['Dual'] * (1 - abs_mod)
+
+                req_phone = self.calc_req_agents(phone_vol, phone_aht, target_time=60, target_sla=0.80, interval_sec=900)
+                req_chat_scaled = self.calc_req_agents(chat_vol, chat_aht, target_time=30, target_sla=0.80, interval_sec=900)
+                req_chat = req_chat_scaled / chat_conc if chat_conc > 0 else 0
+
+                deficit_phone = max(0.0, req_phone - phone_fte_dedicated)
+                deficit_chat = max(0.0, req_chat - chat_fte_dedicated)
+                
+                total_deficit = deficit_phone + deficit_chat
+                if total_deficit > 0:
+                    alloc_phone = dual_fte * (deficit_phone / total_deficit)
+                    alloc_chat = dual_fte * (deficit_chat / total_deficit)
+                else:
+                    total_vol = phone_vol + chat_vol
+                    if total_vol > 0:
+                        alloc_phone = dual_fte * (phone_vol / total_vol)
+                        alloc_chat = dual_fte * (chat_vol / total_vol)
+                    else:
+                        alloc_phone = dual_fte * 0.5
+                        alloc_chat = dual_fte * 0.5
+                        
+                final_phone_fte = phone_fte_dedicated + alloc_phone
+                final_chat_fte = chat_fte_dedicated + alloc_chat
+
+                # Phone SLA
+                if final_phone_fte <= 0 and phone_vol <= 0:
+                    sla_phone = 1.0
+                elif final_phone_fte <= 0 and phone_vol > 0:
+                    sla_phone = 0.0
+                else:
+                    sla_phone = self.erlang_c_sla(final_phone_fte, phone_vol, phone_aht, target_time=60, interval_sec=900)
+                    max_occ_fte = final_phone_fte * occ
+                    req_p_occ = (phone_vol * phone_aht) / 900.0
+                    if req_p_occ > max_occ_fte and max_occ_fte > 0:
+                        sla_phone = min(sla_phone, max_occ_fte / req_p_occ)
+                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Phone', 'Volume': phone_vol, 'AHT': phone_aht, 'FTE': final_phone_fte, 'SLA': sla_phone})
+
+                # Chat SLA
+                if final_chat_fte <= 0 and chat_vol <= 0:
+                    sla_chat = 1.0
+                elif final_chat_fte <= 0 and chat_vol > 0:
+                    sla_chat = 0.0
+                else:
+                    agents_scaled = final_chat_fte * chat_conc
+                    sla_chat = self.erlang_c_sla(agents_scaled, chat_vol, chat_aht, target_time=30, interval_sec=900)
+                    max_occ_slots = agents_scaled * occ
+                    req_c_occ = (chat_vol * chat_aht) / 900.0
+                    if req_c_occ > max_occ_slots and max_occ_slots > 0:
+                        sla_chat = min(sla_chat, max_occ_slots / req_c_occ)
+                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Chat', 'Volume': chat_vol, 'AHT': chat_aht, 'FTE': final_chat_fte, 'SLA': sla_chat})
+
+            df_merged = pd.DataFrame(records)
             
             # Apply Market Working Hours Filter (Emails stay 24h)
             valid_rows = []
