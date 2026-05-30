@@ -340,15 +340,18 @@ class WFMApp(ctk.CTk):
                     mkt = test_m
                     break
             
-            org = str(row.get('Organization', '')).lower()
-            if "phone" in org and "chat" in org: primary_chn = "Dual"
-            elif "phone" in org: primary_chn = "Dual"
-            elif "chat" in org: primary_chn = "Chat"
-            elif "email" in org: primary_chn = "Email"
-            else: primary_chn = "Backoffice"
-            
             shift_assign = str(row.get('Shift Assignment', '')).strip()
             if not shift_assign or shift_assign.lower() == 'off': continue
+                
+            shift_assign_lower = shift_assign.lower()
+            sched_per_lower = str(row.get('Scheduling Period', '')).strip().lower()
+            skills_text = shift_assign_lower + " " + sched_per_lower
+            
+            if "phone" in skills_text and "chat" in skills_text: primary_chn = "Dual"
+            elif "phone" in skills_text: primary_chn = "Phone"
+            elif "chat" in skills_text: primary_chn = "Chat"
+            elif "email" in skills_text: primary_chn = "Email"
+            else: primary_chn = "Dual"  # fallback for weighted deficit to allocate appropriately
                 
             times = re.findall(r'\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [AP]M', shift_assign)
             if len(times) == 2:
@@ -659,28 +662,8 @@ class WFMApp(ctk.CTk):
                         lbl_val = ctk.CTkLabel(row_f, text=f"{sla_val * 100:.1f}%", font=ctk.CTkFont(size=11, weight="bold"), text_color=color)
                         lbl_val.pack(side="right")
 
-            # Heatmap Processing for Over/Under Heads Variance
-            df_plot = df_extended.copy()
-            df_plot['30min'] = df_plot['Interval'].dt.floor('30min').dt.strftime('%H:%M')
-            
-            # Let's compute average head variance. We sum the head variance per interval, then average those over the 30min blocks.
-            variance_interval = df_plot.groupby(['Interval', '30min', 'Market_Channel'], as_index=False)['Head_Variance'].sum()
-            
-            if not variance_interval.empty:
-                heatmap_df = variance_interval.groupby(['30min', 'Market_Channel'])['Head_Variance'].mean().unstack(level=1).fillna(0)
-            else:
-                heatmap_df = pd.DataFrame()
-            
-            # The top row for Daily Avg Variance
-            if not variance_interval.empty:
-                daily_var = variance_interval.groupby('Market_Channel')['Head_Variance'].mean().reset_index()
-                daily_var['30min'] = 'Daily Avg Var'
-                daily_df = daily_var.set_index(['30min', 'Market_Channel'])['Head_Variance'].unstack(level=1).fillna(0)
-                heatmap_full = pd.concat([daily_df, heatmap_df])
-            else:
-                heatmap_full = heatmap_df
-            
-            self.render_heatmap(heatmap_full)
+            # Render custom layout
+            self.render_heatmap(df_extended)
 
         except Exception as e:
             messagebox.showerror("Simulation Error", str(e))
@@ -692,39 +675,128 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.plot_frame, text="No Data to display for given range/hours.").pack(fill="both")
             return
 
-        fig, ax = plt.subplots(figsize=(10, 6), facecolor="#f5f5f5")
-        ax.set_facecolor("#ffffff")
+        df_plot = df[df['Channel'].isin(['Phone', 'Chat'])].copy()
+        if df_plot.empty:
+            ctk.CTkLabel(self.plot_frame, text="No Phone or Chat Data to display.").pack(fill="both")
+            return
+            
+        df_plot['Date_Str'] = df_plot['Interval'].dt.strftime('%d/%m')
+        df_plot['Weekday'] = df_plot['Interval'].dt.strftime('%a')
+        df_plot['30min'] = df_plot['Interval'].dt.floor('30min').dt.strftime('%H:%M')
 
-        data = df.to_numpy()
-        y_labels = df.index.tolist()
-        x_labels = df.columns.tolist()
-
-        cax = ax.imshow(data, cmap="RdYlGn", vmin=-5, vmax=5, aspect="auto")
-
-        ax.set_xticks(np.arange(len(x_labels)))
-        ax.set_yticks(np.arange(len(y_labels)))
-        ax.set_xticklabels(x_labels, color="black", fontsize=10, rotation=45, ha="left")
-        ax.set_yticklabels(y_labels, color="black", fontsize=8)
+        fig, axes = plt.subplots(1, 2, figsize=(14, 8), facecolor="#f5f5f5")
+        axes = np.atleast_1d(axes)
         
-        ax.tick_params(top=True, bottom=False, labeltop=True, labelbottom=False)
+        channels = ['Phone', 'Chat']
+        cmap = plt.get_cmap('RdYlGn')
+        import matplotlib.colors as mcolors
+        norm = mcolors.TwoSlopeNorm(vmin=-5, vcenter=0, vmax=5)
 
-        for i in range(len(y_labels)):
-            for j in range(len(x_labels)):
-                val = data[i, j]
-                # Format to 1 decimal point for Head Variance
-                fw = "bold" if y_labels[i] == 'Daily Avg Var' else "normal"
-                color = "white" if abs(val) > 3.5 else "black"
-                ax.text(j, i, f"{val:+.1f}", ha="center", va="center", color=color, fontsize=9, fontweight=fw)
+        for ax, chn in zip(axes, channels):
+            df_c = df_plot[df_plot['Channel'] == chn]
+            if df_c.empty:
+                ax.axis('off')
+                ax.set_title(f"No Data for {chn}")
+                continue
 
-        ax.spines[:].set_visible(False)
-        ax.set_xticks(np.arange(data.shape[1]+1)-.5, minor=True)
-        ax.set_yticks(np.arange(data.shape[0]+1)-.5, minor=True)
-        ax.grid(which="minor", color="#e0e0e0", linestyle='-', linewidth=2)
-        ax.tick_params(which="minor", bottom=False, left=False)
-
-        # Emphasize the Daily SLA row border if present
-        if 'Daily Avg Var' in y_labels:
-            ax.axhline(0.5, color="black", linewidth=2)
+            var_int = df_c.groupby(['Interval', '30min', 'Date_Str', 'Weekday'], as_index=False).agg({'Head_Variance': 'sum', 'Volume':'sum'})
+            matrix = var_int.groupby(['30min', 'Date_Str'])['Head_Variance'].mean().unstack(level=1).fillna(0)
+            dates = sorted(list(set(df_c['Date_Str'])))
+            for d in dates:
+                if d not in matrix.columns: matrix[d] = 0.0
+            matrix = matrix[dates]
+            
+            def day_rollups(x):
+                v = x['Volume'].sum()
+                sla = np.average(x['SLA'], weights=x['Volume']) if v > 0 else x['SLA'].mean()
+                aht = np.average(x['AHT'], weights=x['Volume']) / 60.0 if v > 0 else 0.0
+                return pd.Series({'SL Expected': sla, 'FC': v, 'AHT': aht})
+                
+            rollups = df_c.groupby('Date_Str').apply(day_rollups, include_groups=False).reindex(dates).fillna(0)
+            
+            times = list(matrix.index)
+            y_labels = times + [" ", "SL Expected", "FC", "AHT"]
+            x_labels = dates
+            
+            data_rows = len(y_labels)
+            data_cols = len(x_labels)
+            
+            ax.set_xlim(-1.5, data_cols)
+            ax.set_ylim(data_rows, -2) 
+            ax.axis('off')
+            
+            # Draw Title Top Bar
+            mkt_label = self.opt_target_market.get() if hasattr(self, 'opt_target_market') else "Overall"
+            rect = plt.Rectangle((-1.5, -2.5), data_cols + 1.5, 1, facecolor='#4b6b8c', edgecolor='white', lw=1)
+            ax.add_patch(rect)
+            ax.text(-1.4, -2, f"{mkt_label} {chn}", color='white', fontweight='bold', ha='left', va='center', fontsize=11)
+            ax.text(0, -2, "Selected Period", color='white', fontweight='bold', ha='left', va='center', fontsize=11)
+            
+            # Header Row 1: Weekday
+            rect = plt.Rectangle((-1.5, -1.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+            ax.add_patch(rect)
+            ax.text(-1, -1, 'Weekday', color='black', ha='center', va='center', fontsize=10)
+            for j, d in enumerate(dates):
+                wd = df_c[df_c['Date_Str'] == d]['Weekday'].iloc[0]
+                rect = plt.Rectangle((j-0.5, -1.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+                ax.add_patch(rect)
+                ax.text(j, -1, wd, color='black', ha='center', va='center', fontsize=10)
+                
+            # Header Row 2: Date
+            rect = plt.Rectangle((-1.5, -0.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+            ax.add_patch(rect)
+            ax.text(-1, 0, 'Time / Date', color='black', ha='center', va='center', fontsize=10)
+            for j, d in enumerate(dates):
+                rect = plt.Rectangle((j-0.5, -0.5), 1, 1, facecolor='#4b6b8c', edgecolor='white', lw=1)
+                ax.add_patch(rect)
+                ax.text(j, 0, d, color='white', fontweight='bold', ha='center', va='center', fontsize=10)
+                
+            # Matrix body
+            for i, tm in enumerate(times):
+                y = i + 1
+                rect = plt.Rectangle((-1.5, y-0.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+                ax.add_patch(rect)
+                ax.text(-1, y, tm, color='black', ha='center', va='center', fontsize=9)
+                
+                for j, d in enumerate(dates):
+                    val = matrix.at[tm, d]
+                    c = cmap(norm(val))
+                    rect = plt.Rectangle((j-0.5, y-0.5), 1, 1, facecolor=c, edgecolor='white', lw=1)
+                    ax.add_patch(rect)
+                    ax.text(j, y, f"{val:+.1f}", color='black', ha='center', va='center', fontsize=9)
+            
+            # Bottom section (Skip a row for spacing, so index offsets by 1 more)
+            y_sl = len(times) + 2
+            rect = plt.Rectangle((-1.5, y_sl-0.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+            ax.add_patch(rect)
+            ax.text(-1, y_sl, 'SL Expected', color='black', ha='center', va='center', fontsize=10)
+            for j, d in enumerate(dates):
+                val = rollups.at[d, 'SL Expected']
+                bgcolor = "#ccffcc" if val >= 0.8 else ("#ffffcc" if val >= 0.6 else "#ffcccc")
+                textcolor = "#006600" if val >= 0.8 else ("#996600" if val >= 0.6 else "#cc0000")
+                rect = plt.Rectangle((j-0.5, y_sl-0.5), 1, 1, facecolor=bgcolor, edgecolor='gray', lw=1)
+                ax.add_patch(rect)
+                ax.text(j, y_sl, f"{val*100:.1f}%", color=textcolor, ha='center', va='center', fontsize=10, fontweight='bold')
+                
+            y_fc = y_sl + 1
+            rect = plt.Rectangle((-1.5, y_fc-0.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+            ax.add_patch(rect)
+            ax.text(-1, y_fc, 'FC', color='black', ha='center', va='center', fontsize=10)
+            for j, d in enumerate(dates):
+                val = rollups.at[d, 'FC']
+                rect = plt.Rectangle((j-0.5, y_fc-0.5), 1, 1, facecolor='#6baed6', edgecolor='white', lw=1)
+                ax.add_patch(rect)
+                ax.text(j, y_fc, f"{int(val)}", color='black', ha='center', va='center', fontsize=10)
+                
+            y_aht = y_fc + 1
+            rect = plt.Rectangle((-1.5, y_aht-0.5), 1, 1, facecolor='#b3d1ff', edgecolor='white', lw=1)
+            ax.add_patch(rect)
+            ax.text(-1, y_aht, 'AHT', color='black', ha='center', va='center', fontsize=10)
+            for j, d in enumerate(dates):
+                val = rollups.at[d, 'AHT']
+                rect = plt.Rectangle((j-0.5, y_aht-0.5), 1, 1, facecolor='#6baed6', edgecolor='white', lw=1)
+                ax.add_patch(rect)
+                ax.text(j, y_aht, f"{val:.1f}", color='black', ha='center', va='center', fontsize=10)
 
         plt.tight_layout()
 
