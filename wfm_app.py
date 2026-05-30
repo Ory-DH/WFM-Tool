@@ -64,23 +64,6 @@ class WFMApp(ctk.CTk):
         self.opt_date_end = ctk.CTkOptionMenu(date_frame, width=120, values=["Select Schedule"])
         self.opt_date_end.grid(row=0, column=1, padx=5)
 
-        self.lbl_mod = ctk.CTkLabel(self.sidebar_frame, text="Global Modifiers", font=ctk.CTkFont(size=14, weight="bold"))
-        self.lbl_mod.grid(row=9, column=0, padx=20, pady=10)
-
-        self.mod_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
-        self.mod_frame.grid(row=10, column=0, padx=20, pady=0, sticky="ew")
-        self.mod_frame.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(self.mod_frame, text="Volume Mod (%):").grid(row=0, column=0, sticky="w", pady=5)
-        self.entry_vol_mod = ctk.CTkEntry(self.mod_frame, width=80)
-        self.entry_vol_mod.insert(0, "0")
-        self.entry_vol_mod.grid(row=0, column=1, pady=5, sticky="e")
-
-        ctk.CTkLabel(self.mod_frame, text="Unplanned Absence (%):").grid(row=1, column=0, sticky="w", pady=5)
-        self.entry_absence = ctk.CTkEntry(self.mod_frame, width=80)
-        self.entry_absence.insert(0, "5")
-        self.entry_absence.grid(row=1, column=1, pady=5, sticky="e")
-        
         self.chk_backoffice = ctk.CTkCheckBox(self.sidebar_frame, text="Include Backoffice as Active")
         self.chk_backoffice.grid(row=11, column=0, padx=20, pady=20)
 
@@ -134,25 +117,25 @@ class WFMApp(ctk.CTk):
 
         header_frame = ctk.CTkFrame(self.tab_market, fg_color="transparent")
         header_frame.grid(row=2, column=0, sticky="ew", padx=10)
-        header_frame.grid_columnconfigure(tuple(range(9)), weight=1)
+        header_frame.grid_columnconfigure(tuple(range(11)), weight=1)
 
-        headers = ["Market", "Wkdy Open", "Wkdy Close", "Wknd Open", "Wknd Close", "Phone AHT(m)", "Chat AHT(m)", "Chat Conc", "Occ (%)"]
+        headers = ["Market", "Wkdy Open", "Wkdy Close", "Wknd Open", "Wknd Close", "Phone AHT(m)", "Chat AHT(m)", "Chat Conc", "Occ (%)", "Vol Mod(%)", "Abs(%)"]
         for col, text in enumerate(headers):
             ctk.CTkLabel(header_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, pady=5)
 
         self.market_vars = {}
         target_markets = [
-            ("FR", "07:00", "22:00", "07:00", "22:00", "12", "15", "2", "85"),
-            ("UK", "07:30", "22:00", "07:30", "22:00", "10", "14", "2", "85"),
-            ("ES", "07:30", "22:30", "07:30", "18:00", "11", "13", "1.5", "85"),
-            ("IT", "07:30", "22:00", "07:30", "18:00", "11", "13", "2", "85")
+            ("FR", "07:00", "22:00", "07:00", "22:00", "12", "15", "2", "85", "0", "5"),
+            ("UK", "07:30", "22:00", "07:30", "22:00", "10", "14", "2", "85", "0", "5"),
+            ("ES", "07:30", "22:30", "07:30", "18:00", "11", "13", "1.5", "85", "0", "5"),
+            ("IT", "07:30", "22:00", "07:30", "18:00", "11", "13", "2", "85", "0", "5")
         ]
 
         self.markets_frame = ctk.CTkFrame(self.tab_market, fg_color="transparent")
         self.markets_frame.grid(row=3, column=0, sticky="ew", padx=10)
-        self.markets_frame.grid_columnconfigure(tuple(range(9)), weight=1)
+        self.markets_frame.grid_columnconfigure(tuple(range(11)), weight=1)
 
-        for i, (mkt, wd_o, wd_c, we_o, we_c, pt, ct, cc, occ) in enumerate(target_markets):
+        for i, (mkt, wd_o, wd_c, we_o, we_c, pt, ct, cc, occ, vmod, abmod) in enumerate(target_markets):
             ctk.CTkLabel(self.markets_frame, text=mkt).grid(row=i, column=0, pady=10)
             
             v_wdo = ctk.StringVar(value=wd_o)
@@ -163,19 +146,24 @@ class WFMApp(ctk.CTk):
             v_ct = ctk.StringVar(value=ct)
             v_cc = ctk.StringVar(value=cc)
             v_occ = ctk.StringVar(value=occ)
+            v_vmod = ctk.StringVar(value=vmod)
+            v_abmod = ctk.StringVar(value=abmod)
             
-            ctk.CTkEntry(self.markets_frame, textvariable=v_wdo, width=70).grid(row=i, column=1, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_wdc, width=70).grid(row=i, column=2, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_weo, width=70).grid(row=i, column=3, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_wec, width=70).grid(row=i, column=4, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_pt, width=70).grid(row=i, column=5, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_ct, width=70).grid(row=i, column=6, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_cc, width=70).grid(row=i, column=7, padx=5)
-            ctk.CTkEntry(self.markets_frame, textvariable=v_occ, width=70).grid(row=i, column=8, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wdo, width=60).grid(row=i, column=1, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wdc, width=60).grid(row=i, column=2, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_weo, width=60).grid(row=i, column=3, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_wec, width=60).grid(row=i, column=4, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_pt, width=60).grid(row=i, column=5, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_ct, width=60).grid(row=i, column=6, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_cc, width=60).grid(row=i, column=7, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_occ, width=60).grid(row=i, column=8, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_vmod, width=60).grid(row=i, column=9, padx=5)
+            ctk.CTkEntry(self.markets_frame, textvariable=v_abmod, width=60).grid(row=i, column=10, padx=5)
 
             self.market_vars[mkt] = {
                 "wd_o": v_wdo, "wd_c": v_wdc, "we_o": v_weo, "we_c": v_wec,
-                "ph_aht": v_pt, "ch_aht": v_ct, "ch_conc": v_cc, "occ": v_occ
+                "ph_aht": v_pt, "ch_aht": v_ct, "ch_conc": v_cc, 
+                "occ": v_occ, "vol_mod": v_vmod, "abs_mod": v_abmod
             }
 
     def setup_tb_optimizer_tab(self):
@@ -340,9 +328,15 @@ class WFMApp(ctk.CTk):
             messagebox.showwarning("Warning", "Please select at least one agent to pull offline.")
             return
             
-        target_markets = [m for m, var in self.market_checkboxes.items() if var.get()]
+        emp_col = self.emp_col
+        agent_schedules = df_sch_raw[df_sch_raw[emp_col].isin(selected_agents)]
+        target_markets = []
+        for m in self.market_vars.keys():
+            if agent_schedules['Scheduling Period'].str.contains(m, na=False, case=False).any():
+                target_markets.append(m)
+                
         if not target_markets:
-            messagebox.showwarning("Warning", "Please select a target market.")
+            messagebox.showwarning("Warning", "Could not detect any valid markets for the selected agents in the schedule.")
             return
 
         market_hours = {}
@@ -352,17 +346,8 @@ class WFMApp(ctk.CTk):
                 "weekend": (vars["we_o"].get(), vars["we_c"].get())
             }
 
-        vol_mod = float(self.entry_vol_mod.get()) / 100.0
-        abs_mod = float(self.entry_absence.get()) / 100.0
         df_forecast = self.parse_fct(fct)
         df_sch_raw = self.df_sch_raw.copy()
-
-        # Build shift profile
-        shift_len = 36
-        shift_profile = np.ones(shift_len)
-        shift_profile[6] = 0
-        shift_profile[14:18] = 0
-        shift_profile[30] = 0
 
         tb_dates = []
         curr = start_dt
@@ -374,7 +359,7 @@ class WFMApp(ctk.CTk):
         
         # Calculate daily baselines to avoid repeated full calculation
         for d_str in tb_dates:
-            df_merged_init = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, vol_mod, abs_mod, d_str, d_str)
+            df_merged_init = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, d_str, d_str)
             if df_merged_init.empty:
                 continue
 
@@ -394,63 +379,85 @@ class WFMApp(ctk.CTk):
                 df_sch_mod = df_sch_raw.copy()
                 df_sch_mod.loc[active_mask, 'Shift Assignment'] = 'OFF'
 
-                df_merged_mod = self.core_math_engine(df_forecast, df_sch_mod, target_markets, market_hours, vol_mod, abs_mod, d_str, d_str)
+                df_merged_mod = self.core_math_engine(df_forecast, df_sch_mod, target_markets, market_hours, d_str, d_str)
                 mod_sla = np.average(df_merged_mod['SLA'], weights=df_merged_mod['Volume']) if df_merged_mod['Volume'].sum() > 0 else df_merged_mod['SLA'].mean()
                 
                 backfill_shifts = []
-                if mod_sla < 0.8:
-                    # Calculate Head_Variance sum by interval across channels
-                    # Deficits are negative
-                    df_deficit = df_merged_mod.groupby('Interval')['Head_Variance'].sum()
-                    intervals = df_deficit.index
-                    deficit_array = df_deficit.values.copy()
-                    # Extract opening interval and closing interval for available shifts
-                    if len(intervals) > shift_len:
+                target_sla = 0.80
+
+                # Iterative Greedy Backfill Solver
+                if mod_sla < target_sla:
+                    shift_starts = []
+                    for h in range(6, 18):  # Business hours 06:00 to 17:30
+                        shift_starts.append(f"{h:02d}:00")
+                        shift_starts.append(f"{h:02d}:30")
                         
-                        recommended_times = []
-                        # Greedily place backfills until overall SLA returns >= 80
-                        # Try placing up to 50 shifts purely for limit
-                        for _ in range(50):
-                            # Find best time to start shift
-                            best_reduction = 0
-                            best_start_idx = 0
-                            best_time_str = ""
+                    df_sch_current = df_sch_mod.copy()
+                    current_sla = mod_sla
+                    
+                    for _ in range(50):
+                        if current_sla >= target_sla:
+                            break
                             
-                            for start_idx in range(len(intervals) - shift_len + 1):
-                                # How much deficit is covered? 
-                                # We only cover where deficit < 0
-                                covered = np.minimum(-deficit_array[start_idx:start_idx+shift_len], shift_profile)
-                                covered[covered < 0] = 0
-                                reduction = covered.sum()
-                                
-                                if reduction > best_reduction:
-                                    best_reduction = reduction
-                                    best_start_idx = start_idx
-                                    best_time_str = intervals[start_idx].strftime("%H:%M")
+                        best_sla = -1
+                        best_start = None
+                        best_dummy_row = None
+                        
+                        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                        base_date_str = dt_obj.strftime("%m/%d/%Y")
+                        
+                        for st_time in shift_starts:
+                            st_dt = datetime.strptime(st_time, "%H:%M")
+                            end_dt = st_dt + timedelta(hours=9)
                             
-                            if best_reduction > 0:
-                                # Apply shift
-                                deficit_array[best_start_idx:best_start_idx+shift_len] += shift_profile
-                                end_time_str = intervals[best_start_idx+shift_len-1].strftime("%H:%M") # Approx 9h
+                            start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                            end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                            
+                            shift_assign_str = f"{start_str} - {end_str} Phone & Chat"
+                            
+                            b1_s = st_dt + timedelta(hours=1.5)
+                            b1_e = b1_s + timedelta(minutes=15)
+                            l_s = st_dt + timedelta(hours=3.5)
+                            l_e = l_s + timedelta(hours=1)
+                            b2_s = st_dt + timedelta(hours=7.5)
+                            b2_e = b2_s + timedelta(minutes=15)
+                            
+                            events_str = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')} ; Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')} ; Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
+                            
+                            dummy_row = pd.DataFrame([{
+                                "Date": base_date_str,
+                                "Scheduling Period": target_markets[0],
+                                "Shift Assignment": shift_assign_str,
+                                "Shift Events": events_str,
+                                self.emp_col: f"Backfill_{len(backfill_shifts)}"
+                            }])
+                            
+                            df_test = pd.concat([df_sch_current, dummy_row], ignore_index=True)
+                            df_test_merged = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, d_str, d_str)
+                            test_sla = np.average(df_test_merged['SLA'], weights=df_test_merged['Volume']) if df_test_merged['Volume'].sum() > 0 else df_test_merged['SLA'].mean()
+                            
+                            if test_sla > best_sla:
+                                best_sla = test_sla
+                                best_start = st_time
+                                best_dummy_row = dummy_row
                                 
-                                recommended_times.append(f"{best_time_str}-{(datetime.strptime(best_time_str, '%H:%M') + timedelta(hours=9)).strftime('%H:%M')}")
-                                
-                                # Check if total deficit roughly resolved or overall proxy looks good
-                                # To be fully accurate we'd re-run SLA, but that's very slow. Deficit sum > 0 is proxy.
-                                if deficit_array.sum() >= 0 and deficit_array[deficit_array < 0].sum() > -2:
-                                    break
-                            else:
-                                break
-                                
-                        from collections import Counter
-                        counts = Counter(recommended_times)
-                        backfill_shifts = [f"{v}x {k}" for k, v in counts.items()]
+                        if best_start is None or best_sla <= current_sla + 0.0001:
+                            break
+                            
+                        df_sch_current = pd.concat([df_sch_current, best_dummy_row], ignore_index=True)
+                        end_time_str = (datetime.strptime(best_start, "%H:%M") + timedelta(hours=9)).strftime("%H:%M")
+                        backfill_shifts.append(f"{best_start}-{end_time_str} (Phone & Chat)")
+                        current_sla = best_sla
+                        
+                    from collections import Counter
+                    counts = Counter(backfill_shifts)
+                    backfill_shifts = [f"{v}x {k}" for k, v in counts.items()]
                 
                 results.append({
                     "Date": d_str,
                     "Scheduled": scheduled_count,
                     "Init SLA": init_sla,
-                    "Post-TB SLA": mod_sla,
+                    "Post-TB SLA": current_sla if mod_sla < target_sla else mod_sla,
                     "Backfills": ", ".join(backfill_shifts) if backfill_shifts else "None Required"
                 })
 
@@ -681,7 +688,7 @@ class WFMApp(ctk.CTk):
             for k, v in supply.items()
         ])
 
-    def core_math_engine(self, df_forecast, df_sch_raw, target_markets, market_hours, vol_mod, abs_mod, start_d, end_d):
+    def core_math_engine(self, df_forecast, df_sch_raw, target_markets, market_hours, start_d, end_d):
         m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
         df_sch_mod = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains(m_pattern, na=False, case=False)]
         df_forecast_mod = df_forecast[df_forecast['Market'].isin(target_markets)]
@@ -722,6 +729,9 @@ class WFMApp(ctk.CTk):
             
             phone_aht = row['AHT_Phone']
             chat_aht = row['AHT_Chat']
+            vol_mod = 0.0
+            abs_mod = 0.0
+            
             if mkt in self.market_vars:
                 mvars = self.market_vars[mkt]
                 val = mvars["ph_aht"].get()
@@ -733,6 +743,10 @@ class WFMApp(ctk.CTk):
                 except: chat_conc = 2.0
                 try: occ = float(mvars["occ"].get()) / 100.0
                 except: occ = 0.85
+                try: vol_mod = float(mvars["vol_mod"].get()) / 100.0
+                except: vol_mod = 0.0
+                try: abs_mod = float(mvars["abs_mod"].get()) / 100.0
+                except: abs_mod = 0.0
             else:
                 chat_conc = 2.0
                 occ = 0.85
@@ -825,9 +839,6 @@ class WFMApp(ctk.CTk):
                     "weekend": (vars["we_o"].get(), vars["we_c"].get())
                 }
 
-            vol_mod = float(self.entry_vol_mod.get()) / 100.0
-            abs_mod = float(self.entry_absence.get()) / 100.0
-
             # Execute Core Parsers
             start_d = self.opt_date_start.get().strip()
             end_d = self.opt_date_end.get().strip()
@@ -854,7 +865,7 @@ class WFMApp(ctk.CTk):
             df_sch_raw = pd.concat(dfs_sch, ignore_index=True)
 
             # Filter Schedule by Target Market
-            df_merged = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, vol_mod, abs_mod, start_d, end_d)
+            df_merged = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, start_d, end_d)
             if df_merged.empty:
                 messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
                 return
