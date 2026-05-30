@@ -403,7 +403,7 @@ class WFMApp(ctk.CTk):
                     # Deficits are negative
                     df_deficit = df_merged_mod.groupby('Interval')['Head_Variance'].sum()
                     intervals = df_deficit.index
-                    deficit_array = df_deficit.values
+                    deficit_array = df_deficit.values.copy()
                     # Extract opening interval and closing interval for available shifts
                     if len(intervals) > shift_len:
                         
@@ -829,6 +829,22 @@ class WFMApp(ctk.CTk):
             abs_mod = float(self.entry_absence.get()) / 100.0
 
             # Execute Core Parsers
+            start_d = self.opt_date_start.get().strip()
+            end_d = self.opt_date_end.get().strip()
+            if start_d == "Select Schedule" or end_d == "Select Schedule" or not start_d or not end_d:
+                messagebox.showwarning("Warning", "Please strictly load schedule file(s) first and select a date range.")
+                return
+            
+            start_dt = datetime.strptime(start_d, "%Y-%m-%d")
+            end_dt = datetime.strptime(end_d, "%Y-%m-%d")
+            
+            if (end_dt - start_dt).days < 0:
+                messagebox.showerror("Error", "Start Date must be before or equal to End Date.")
+                return
+            if (end_dt - start_dt).days >= 7:
+                messagebox.showwarning("Warning", f"Maximum date range is 7 days. Your selection is {(end_dt - start_dt).days + 1} days. Please limit the range to 7 days or less.")
+                return
+
             df_forecast = self.parse_fct(fct)
             
             # Parse all schedules
