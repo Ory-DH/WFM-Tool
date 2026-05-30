@@ -535,21 +535,23 @@ class WFMApp(ctk.CTk):
                 req_chat_scaled = self.calc_req_agents(chat_vol, chat_aht, target_time=30, target_sla=0.80, interval_sec=900)
                 req_chat = req_chat_scaled / chat_conc if chat_conc > 0 else 0
 
-                deficit_phone = max(0.0, req_phone - phone_fte_dedicated)
-                deficit_chat = max(0.0, req_chat - chat_fte_dedicated)
+                # Iterative RTA Balancing for Dual FTE
+                alloc_phone = 0.0
+                alloc_chat = 0.0
+                remaining_dual = dual_fte
                 
-                total_deficit = deficit_phone + deficit_chat
-                if total_deficit > 0:
-                    alloc_phone = dual_fte * (deficit_phone / total_deficit)
-                    alloc_chat = dual_fte * (deficit_chat / total_deficit)
-                else:
-                    total_vol = phone_vol + chat_vol
-                    if total_vol > 0:
-                        alloc_phone = dual_fte * (phone_vol / total_vol)
-                        alloc_chat = dual_fte * (chat_vol / total_vol)
+                step = 0.1 # Fine-grained fractional allocation
+                while remaining_dual > 0:
+                    chunk = min(step, remaining_dual)
+                    curr_sla_p = self.erlang_c_sla(phone_fte_dedicated + alloc_phone, phone_vol, phone_aht, 60, 900)
+                    curr_sla_c = self.erlang_c_sla((chat_fte_dedicated + alloc_chat) * chat_conc, chat_vol, chat_aht, 30, 900)
+                    
+                    if curr_sla_p <= curr_sla_c:
+                        alloc_phone += chunk
                     else:
-                        alloc_phone = dual_fte * 0.5
-                        alloc_chat = dual_fte * 0.5
+                        alloc_chat += chunk
+                        
+                    remaining_dual -= chunk
                         
                 final_phone_fte = phone_fte_dedicated + alloc_phone
                 final_chat_fte = chat_fte_dedicated + alloc_chat
