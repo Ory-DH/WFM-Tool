@@ -344,14 +344,18 @@ class WFMApp(ctk.CTk):
             if not shift_assign or shift_assign.lower() == 'off': continue
                 
             shift_assign_lower = shift_assign.lower()
-            sched_per_lower = str(row.get('Scheduling Period', '')).strip().lower()
-            skills_text = shift_assign_lower + " " + sched_per_lower
             
-            if "phone" in skills_text and "chat" in skills_text: primary_chn = "Dual"
-            elif "phone" in skills_text: primary_chn = "Phone"
-            elif "chat" in skills_text: primary_chn = "Chat"
-            elif "email" in skills_text: primary_chn = "Email"
-            else: primary_chn = "Dual"  # fallback for weighted deficit to allocate appropriately
+            is_phone = "phone" in shift_assign_lower
+            is_chat = "chat" in shift_assign_lower
+            is_email = "email" in shift_assign_lower
+            
+            if not (is_phone or is_chat or is_email):
+                continue
+            
+            if is_phone and is_chat: primary_chn = "Dual"
+            elif is_phone: primary_chn = "Phone"
+            elif is_chat: primary_chn = "Chat"
+            elif is_email: primary_chn = "Email"
                 
             times = re.findall(r'\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [AP]M', shift_assign)
             if len(times) == 2:
