@@ -93,9 +93,11 @@ class WFMApp(ctk.CTk):
 
         self.tab_dashboard = self.tabview.add("Dashboard")
         self.tab_market = self.tabview.add("Market Config")
+        self.tab_tb = self.tabview.add("Team Building Optimizer")
 
         self.setup_dashboard_tab()
         self.setup_market_config_tab()
+        self.setup_tb_optimizer_tab()
 
     def setup_dashboard_tab(self):
         self.tab_dashboard.grid_columnconfigure(0, weight=3)
@@ -175,6 +177,49 @@ class WFMApp(ctk.CTk):
                 "wd_o": v_wdo, "wd_c": v_wdc, "we_o": v_weo, "we_c": v_wec,
                 "ph_aht": v_pt, "ch_aht": v_ct, "ch_conc": v_cc, "occ": v_occ
             }
+
+    def setup_tb_optimizer_tab(self):
+        self.tab_tb.grid_columnconfigure(0, weight=1)
+        self.tab_tb.grid_columnconfigure(1, weight=3)
+        self.tab_tb.grid_rowconfigure(1, weight=1)
+
+        # Controls Frame
+        controls_frame = ctk.CTkFrame(self.tab_tb, width=300)
+        controls_frame.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=10, pady=10)
+        controls_frame.grid_propagate(False)
+
+        ctk.CTkLabel(controls_frame, text="Optimizer Config", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=10)
+
+        ctk.CTkLabel(controls_frame, text="TB Date Range To Analyze:").pack(anchor="w", padx=10)
+        self.opt_tb_start = ctk.CTkOptionMenu(controls_frame, values=["-"])
+        self.opt_tb_start.pack(fill="x", padx=10, pady=5)
+        self.opt_tb_end = ctk.CTkOptionMenu(controls_frame, values=["-"])
+        self.opt_tb_end.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(controls_frame, text="Filter by Supervisor:").pack(anchor="w", padx=10, pady=(10, 0))
+        self.opt_tb_supervisor = ctk.CTkOptionMenu(controls_frame, values=["All"], command=self.on_supervisor_select)
+        self.opt_tb_supervisor.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(controls_frame, text="Select Agents to Pull Offline:").pack(anchor="w", padx=10, pady=(10, 0))
+        
+        self.agent_list_frame = ctk.CTkScrollableFrame(controls_frame, height=200)
+        self.agent_list_frame.pack(fill="both", expand=True, padx=10, pady=5)
+        self.agent_checkboxes = {}
+
+        self.btn_run_tb = ctk.CTkButton(controls_frame, text="Run TB Optimizer", command=self.run_tb_optimizer)
+        self.btn_run_tb.pack(fill="x", padx=10, pady=15)
+
+        # Output Table Frame
+        self.tb_output_frame = ctk.CTkFrame(self.tab_tb)
+        self.tb_output_frame.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=10, pady=10)
+
+        ctk.CTkLabel(self.tb_output_frame, text="Optimization Results (Top 3 Days)", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=10)
+
+        self.tb_table_frame = ctk.CTkScrollableFrame(self.tb_output_frame, fg_color="transparent")
+        self.tb_table_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        
+        lbl_empty = ctk.CTkLabel(self.tb_table_frame, text="Upload schedule & run optimizer.", text_color="gray")
+        lbl_empty.pack(pady=20)
             
     def load_fct(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel Files", "*.xlsx *.xls")])
@@ -187,29 +232,28 @@ class WFMApp(ctk.CTk):
             self.sch_paths = list(file_paths)
             self.sch_path_var.set(f"{len(self.sch_paths)} files selected")
             try:
+                dfs_sch = []
+                for sp in self.sch_paths:
+                    dfs_sch.append(self.parse_verint_schedule(sp))
+                self.df_sch_raw = pd.concat(dfs_sch, ignore_index=True)
+                
                 self.update_date_menus()
+                self.populate_tb_dropdowns()
             except Exception as e:
                 messagebox.showerror("Error", f"Failed to extract dates: {str(e)}")
 
     def extract_unique_dates(self):
+        if not hasattr(self, 'df_sch_raw') or self.df_sch_raw.empty:
+            return []
+        
         unique_dates = set()
-        for path in self.sch_paths:
+        for d_str in self.df_sch_raw['Date'].unique():
+            if pd.isna(d_str): continue
             try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-            except UnicodeDecodeError:
-                try:
-                    with open(path, 'r', encoding='utf-16') as f:
-                        content = f.read()
-                except:
-                    continue
-            dates_found = re.findall(r'\b\d{2}/\d{2}/\d{4}\b', content)
-            for d in dates_found:
-                try:
-                    dt = datetime.strptime(d, '%m/%d/%Y')
-                    unique_dates.add(dt.strftime('%Y-%m-%d'))
-                except:
-                    pass
+                dt = datetime.strptime(str(d_str), '%m/%d/%Y')
+                unique_dates.add(dt.strftime('%Y-%m-%d'))
+            except:
+                pass
         return sorted(list(unique_dates))
 
     def update_date_menus(self):
@@ -219,6 +263,225 @@ class WFMApp(ctk.CTk):
             self.opt_date_start.set(dates[0])
             self.opt_date_end.configure(values=dates)
             self.opt_date_end.set(dates[min(len(dates)-1, 6)])
+
+            if hasattr(self, 'opt_tb_start'):
+                self.opt_tb_start.configure(values=dates)
+                self.opt_tb_start.set(dates[0])
+                self.opt_tb_end.configure(values=dates)
+                self.opt_tb_end.set(dates[min(len(dates)-1, 6)])
+
+    def populate_tb_dropdowns(self):
+        if not hasattr(self, 'df_sch_raw') or self.df_sch_raw.empty:
+            return
+        
+        # Check standard columns
+        self.emp_col = next((c for c in ['Employee Name', 'Name', 'Agent'] if c in self.df_sch_raw.columns), None)
+        self.sup_col = next((c for c in ['Supervisor', 'Manager', 'Team'] if c in self.df_sch_raw.columns), None)
+
+        if not self.emp_col: return
+
+        if self.sup_col:
+            sups = ["All"] + sorted([str(s) for s in self.df_sch_raw[self.sup_col].dropna().unique() if str(s).strip()])
+            self.opt_tb_supervisor.configure(values=sups)
+            self.opt_tb_supervisor.set("All")
+        
+        self.on_supervisor_select("All")
+
+    def on_supervisor_select(self, selected_sup):
+        if not hasattr(self, 'df_sch_raw') or not hasattr(self, 'emp_col') or not self.emp_col:
+            return
+
+        for widget in self.agent_list_frame.winfo_children():
+            widget.destroy()
+        self.agent_checkboxes = {}
+
+        df_filtered = self.df_sch_raw
+        if selected_sup != "All" and self.sup_col:
+            df_filtered = df_filtered[df_filtered[self.sup_col] == selected_sup]
+
+        agents = sorted([str(a) for a in df_filtered[self.emp_col].dropna().unique() if str(a).strip()])
+        
+        # Add a Select All
+        self.var_select_all = ctk.BooleanVar(value=False)
+        cb_all = ctk.CTkCheckBox(self.agent_list_frame, text="Select All", variable=self.var_select_all, command=self.on_select_all_agents)
+        cb_all.pack(anchor="w", pady=2)
+
+        for ag in agents:
+            var = ctk.BooleanVar(value=False)
+            cb = ctk.CTkCheckBox(self.agent_list_frame, text=ag, variable=var)
+            cb.pack(anchor="w", pady=2)
+            self.agent_checkboxes[ag] = var
+
+    def on_select_all_agents(self):
+        val = self.var_select_all.get()
+        for var in self.agent_checkboxes.values():
+            var.set(val)
+
+    def run_tb_optimizer(self):
+        fct = self.fct_path.get()
+        if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
+            messagebox.showwarning("Warning", "Please load schedule file(s) first.")
+            return
+            
+        start_tb = self.opt_tb_start.get()
+        end_tb = self.opt_tb_end.get()
+        if start_tb == "-" or end_tb == "-":
+            messagebox.showwarning("Warning", "Please select valid TB date range.")
+            return
+
+        start_dt = datetime.strptime(start_tb, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_tb, "%Y-%m-%d")
+        if (end_dt - start_dt).days < 0:
+            messagebox.showerror("Error", "Start Date must be before or equal to End Date.")
+            return
+
+        selected_agents = [ag for ag, var in self.agent_checkboxes.items() if var.get()]
+        if not selected_agents:
+            messagebox.showwarning("Warning", "Please select at least one agent to pull offline.")
+            return
+            
+        target_markets = [m for m, var in self.market_checkboxes.items() if var.get()]
+        if not target_markets:
+            messagebox.showwarning("Warning", "Please select a target market.")
+            return
+
+        market_hours = {}
+        for mkt, vars in self.market_vars.items():
+            market_hours[mkt] = {
+                "weekday": (vars["wd_o"].get(), vars["wd_c"].get()),
+                "weekend": (vars["we_o"].get(), vars["we_c"].get())
+            }
+
+        vol_mod = float(self.entry_vol_mod.get()) / 100.0
+        abs_mod = float(self.entry_absence.get()) / 100.0
+        df_forecast = self.parse_fct(fct)
+        df_sch_raw = self.df_sch_raw.copy()
+
+        # Build shift profile
+        shift_len = 36
+        shift_profile = np.ones(shift_len)
+        shift_profile[6] = 0
+        shift_profile[14:18] = 0
+        shift_profile[30] = 0
+
+        tb_dates = []
+        curr = start_dt
+        while curr <= end_dt:
+            tb_dates.append(curr.strftime("%Y-%m-%d"))
+            curr += timedelta(days=1)
+
+        results = []
+        
+        # Calculate daily baselines to avoid repeated full calculation
+        for d_str in tb_dates:
+            df_merged_init = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, vol_mod, abs_mod, d_str, d_str)
+            if df_merged_init.empty:
+                continue
+
+            init_sla = np.average(df_merged_init['SLA'], weights=df_merged_init['Volume']) if df_merged_init['Volume'].sum() > 0 else df_merged_init['SLA'].mean()
+
+            # Now modify schedule: check selected agents
+            try:
+                emp_col = self.emp_col
+                date_mask = df_sch_raw['Date'].apply(lambda x: datetime.strptime(str(x), '%m/%d/%Y').strftime('%Y-%m-%d') if pd.notna(x) else "") == d_str
+                agent_mask = df_sch_raw[emp_col].isin(selected_agents)
+                
+                # Count scheduled
+                active_mask = date_mask & agent_mask & df_sch_raw['Shift Assignment'].notna() & (~df_sch_raw['Shift Assignment'].str.lower().isin(['off', '']))
+                scheduled_count = active_mask.sum()
+
+                # Simulate pulling offline
+                df_sch_mod = df_sch_raw.copy()
+                df_sch_mod.loc[active_mask, 'Shift Assignment'] = 'OFF'
+
+                df_merged_mod = self.core_math_engine(df_forecast, df_sch_mod, target_markets, market_hours, vol_mod, abs_mod, d_str, d_str)
+                mod_sla = np.average(df_merged_mod['SLA'], weights=df_merged_mod['Volume']) if df_merged_mod['Volume'].sum() > 0 else df_merged_mod['SLA'].mean()
+                
+                backfill_shifts = []
+                if mod_sla < 0.8:
+                    # Calculate Head_Variance sum by interval across channels
+                    # Deficits are negative
+                    df_deficit = df_merged_mod.groupby('Interval')['Head_Variance'].sum()
+                    intervals = df_deficit.index
+                    deficit_array = df_deficit.values
+                    # Extract opening interval and closing interval for available shifts
+                    if len(intervals) > shift_len:
+                        
+                        recommended_times = []
+                        # Greedily place backfills until overall SLA returns >= 80
+                        # Try placing up to 50 shifts purely for limit
+                        for _ in range(50):
+                            # Find best time to start shift
+                            best_reduction = 0
+                            best_start_idx = 0
+                            best_time_str = ""
+                            
+                            for start_idx in range(len(intervals) - shift_len + 1):
+                                # How much deficit is covered? 
+                                # We only cover where deficit < 0
+                                covered = np.minimum(-deficit_array[start_idx:start_idx+shift_len], shift_profile)
+                                covered[covered < 0] = 0
+                                reduction = covered.sum()
+                                
+                                if reduction > best_reduction:
+                                    best_reduction = reduction
+                                    best_start_idx = start_idx
+                                    best_time_str = intervals[start_idx].strftime("%H:%M")
+                            
+                            if best_reduction > 0:
+                                # Apply shift
+                                deficit_array[best_start_idx:best_start_idx+shift_len] += shift_profile
+                                end_time_str = intervals[best_start_idx+shift_len-1].strftime("%H:%M") # Approx 9h
+                                
+                                recommended_times.append(f"{best_time_str}-{(datetime.strptime(best_time_str, '%H:%M') + timedelta(hours=9)).strftime('%H:%M')}")
+                                
+                                # Check if total deficit roughly resolved or overall proxy looks good
+                                # To be fully accurate we'd re-run SLA, but that's very slow. Deficit sum > 0 is proxy.
+                                if deficit_array.sum() >= 0 and deficit_array[deficit_array < 0].sum() > -2:
+                                    break
+                            else:
+                                break
+                                
+                        from collections import Counter
+                        counts = Counter(recommended_times)
+                        backfill_shifts = [f"{v}x {k}" for k, v in counts.items()]
+                
+                results.append({
+                    "Date": d_str,
+                    "Scheduled": scheduled_count,
+                    "Init SLA": init_sla,
+                    "Post-TB SLA": mod_sla,
+                    "Backfills": ", ".join(backfill_shifts) if backfill_shifts else "None Required"
+                })
+
+            except Exception as e:
+                print("Error processing", d_str, ":", e)
+
+        # Sort by Post-TB SLA descending (least impact)
+        results.sort(key=lambda x: x["Post-TB SLA"], reverse=True)
+        top_3 = results[:3]
+
+        # Update table
+        for widget in self.tb_table_frame.winfo_children():
+            widget.destroy()
+
+        if not top_3:
+            ctk.CTkLabel(self.tb_table_frame, text="No data available for selected range.", text_color="gray").pack(pady=20)
+            return
+
+        headers = ["Recommended Date", "Agents Scheduled", "Initial SLA", "Post-TB SLA", "Recommended Backfill Shifts"]
+        for col, text in enumerate(headers):
+            ctk.CTkLabel(self.tb_table_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+
+        for row, res in enumerate(top_3):
+            ctk.CTkLabel(self.tb_table_frame, text=res["Date"]).grid(row=row+1, column=0, padx=10, pady=5)
+            ctk.CTkLabel(self.tb_table_frame, text=str(res["Scheduled"])).grid(row=row+1, column=1, padx=10, pady=5)
+            ctk.CTkLabel(self.tb_table_frame, text=f"{res['Init SLA']*100:.1f}%").grid(row=row+1, column=2, padx=10, pady=5)
+            
+            post_color = "green" if res["Post-TB SLA"] >= 0.8 else "red"
+            ctk.CTkLabel(self.tb_table_frame, text=f"{res['Post-TB SLA']*100:.1f}%", text_color=post_color).grid(row=row+1, column=3, padx=10, pady=5)
+            
+            ctk.CTkLabel(self.tb_table_frame, text=res["Backfills"]).grid(row=row+1, column=4, padx=10, pady=5)
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
@@ -418,6 +681,133 @@ class WFMApp(ctk.CTk):
             for k, v in supply.items()
         ])
 
+    def core_math_engine(self, df_forecast, df_sch_raw, target_markets, market_hours, vol_mod, abs_mod, start_d, end_d):
+        m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
+        df_sch_mod = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains(m_pattern, na=False, case=False)]
+        df_forecast_mod = df_forecast[df_forecast['Market'].isin(target_markets)]
+
+        df_supply = self.process_supply_fte(df_sch_mod)
+
+        if not df_supply.empty and not df_forecast_mod.empty:
+            df_supply['Date_Str'] = df_supply['Interval'].dt.strftime('%Y-%m-%d')
+            valid_dt = set(df_supply['Date_Str'].unique())
+            df_supply.drop(columns=['Date_Str'], inplace=True)
+            
+            df_forecast_mod = df_forecast_mod.copy()
+            df_forecast_mod['Date_Str'] = df_forecast_mod['Interval'].dt.strftime('%Y-%m-%d')
+            df_forecast_mod = df_forecast_mod[df_forecast_mod['Date_Str'].isin(valid_dt)]
+            df_forecast_mod.drop(columns=['Date_Str'], inplace=True)
+
+            df_supply_pivot = df_supply.pivot_table(index=['Interval', 'Market'], columns='Channel', values='FTE', aggfunc='sum').fillna(0).reset_index()
+            for c in ['Phone', 'Chat', 'Email', 'Dual']:
+                if c not in df_supply_pivot.columns: df_supply_pivot[c] = 0.0
+
+            df_forecast_pivot = df_forecast_mod.pivot_table(index=['Interval', 'Market'], columns='Channel', values=['Volume', 'AHT'], aggfunc='sum').fillna(0).reset_index()
+            df_forecast_pivot.columns = [f"{col[0]}_{col[1]}" if col[1] else col[0] for col in df_forecast_pivot.columns]
+            for c in ['Volume_Phone', 'Volume_Chat', 'Volume_Email', 'AHT_Phone', 'AHT_Chat', 'AHT_Email']:
+                if c not in df_forecast_pivot.columns: df_forecast_pivot[c] = 0.0
+
+            df_sim = pd.merge(df_forecast_pivot, df_supply_pivot, on=['Interval', 'Market'], how='outer').fillna(0)
+            
+            df_sim['Date_Str'] = df_sim['Interval'].dt.strftime('%Y-%m-%d')
+            df_sim = df_sim[(df_sim['Date_Str'] >= start_d) & (df_sim['Date_Str'] <= end_d)]
+            df_sim.drop(columns=['Date_Str'], inplace=True)
+        else:
+            return pd.DataFrame()
+
+        records = []
+        for _, row in df_sim.iterrows():
+            mkt = row['Market']
+            dt = row['Interval']
+            
+            phone_aht = row['AHT_Phone']
+            chat_aht = row['AHT_Chat']
+            if mkt in self.market_vars:
+                mvars = self.market_vars[mkt]
+                val = mvars["ph_aht"].get()
+                if val.strip(): phone_aht = float(val) * 60.0
+                val = mvars["ch_aht"].get()
+                if val.strip(): chat_aht = float(val) * 60.0
+                
+                try: chat_conc = float(mvars["ch_conc"].get())
+                except: chat_conc = 2.0
+                try: occ = float(mvars["occ"].get()) / 100.0
+                except: occ = 0.85
+            else:
+                chat_conc = 2.0
+                occ = 0.85
+
+            phone_vol = row['Volume_Phone'] * (1 + vol_mod)
+            chat_vol = row['Volume_Chat'] * (1 + vol_mod)
+            phone_fte_dedicated = row['Phone'] * (1 - abs_mod)
+            chat_fte_dedicated = row['Chat'] * (1 - abs_mod)
+            dual_fte = row['Dual'] * (1 - abs_mod)
+
+            req_phone = self.calc_req_agents(phone_vol, phone_aht, target_time=60, target_sla=0.80, interval_sec=900)
+            req_chat_scaled = self.calc_req_agents(chat_vol, chat_aht, target_time=30, target_sla=0.80, interval_sec=900)
+            req_chat = req_chat_scaled / chat_conc if chat_conc > 0 else 0
+
+            alloc_phone = 0.0
+            alloc_chat = 0.0
+            remaining_dual = dual_fte
+            
+            step = 0.1
+            while remaining_dual > 0:
+                chunk = min(step, remaining_dual)
+                curr_sla_p = self.erlang_c_sla(phone_fte_dedicated + alloc_phone, phone_vol, phone_aht, 60, 900)
+                curr_sla_c = self.erlang_c_sla((chat_fte_dedicated + alloc_chat) * chat_conc, chat_vol, chat_aht, 30, 900)
+                
+                if curr_sla_p <= curr_sla_c: alloc_phone += chunk
+                else: alloc_chat += chunk
+                remaining_dual -= chunk
+                    
+            final_phone_fte = phone_fte_dedicated + alloc_phone
+            final_chat_fte = chat_fte_dedicated + alloc_chat
+
+            if final_phone_fte <= 0 and phone_vol <= 0: sla_phone = 1.0
+            elif final_phone_fte <= 0 and phone_vol > 0: sla_phone = 0.0
+            else:
+                sla_phone = self.erlang_c_sla(final_phone_fte, phone_vol, phone_aht, target_time=60, interval_sec=900)
+                max_occ_fte = final_phone_fte * occ
+                req_p_occ = (phone_vol * phone_aht) / 900.0
+                if req_p_occ > max_occ_fte and max_occ_fte > 0:
+                    sla_phone = min(sla_phone, max_occ_fte / req_p_occ)
+            
+            head_variance_phone = final_phone_fte - req_phone
+            records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Phone', 'Volume': phone_vol, 'AHT': phone_aht, 'FTE': final_phone_fte, 'SLA': sla_phone, 'Head_Variance': head_variance_phone})
+
+            if final_chat_fte <= 0 and chat_vol <= 0: sla_chat = 1.0
+            elif final_chat_fte <= 0 and chat_vol > 0: sla_chat = 0.0
+            else:
+                agents_scaled = final_chat_fte * chat_conc
+                sla_chat = self.erlang_c_sla(agents_scaled, chat_vol, chat_aht, target_time=30, interval_sec=900)
+                max_occ_slots = agents_scaled * occ
+                req_c_occ = (chat_vol * chat_aht) / 900.0
+                if req_c_occ > max_occ_slots and max_occ_slots > 0:
+                    sla_chat = min(sla_chat, max_occ_slots / req_c_occ)
+            
+            head_variance_chat = final_chat_fte - req_chat
+            records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Chat', 'Volume': chat_vol, 'AHT': chat_aht, 'FTE': final_chat_fte, 'SLA': sla_chat, 'Head_Variance': head_variance_chat})
+
+        df_merged = pd.DataFrame(records)
+        
+        valid_rows = []
+        for _, row in df_merged.iterrows():
+            is_val = True
+            mkt = row['Market']
+            if mkt in market_hours and row['Channel'] != 'Email':
+                dt = row['Interval']
+                is_weekend = dt.weekday() >= 5
+                o, c = market_hours[mkt]["weekend"] if is_weekend else market_hours[mkt]["weekday"]
+                tm = dt.strftime('%H:%M')
+                if tm < o or tm >= c:
+                    is_val = False
+            valid_rows.append(is_val)
+        
+        if df_merged.empty:
+            return df_merged
+        return df_merged[valid_rows]
+
     def run_simulation(self):
         self.tabview.set("Dashboard")
         fct = self.fct_path.get()
@@ -448,162 +838,10 @@ class WFMApp(ctk.CTk):
             df_sch_raw = pd.concat(dfs_sch, ignore_index=True)
 
             # Filter Schedule by Target Market
-            m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
-            df_sch_raw = df_sch_raw[df_sch_raw['Scheduling Period'].str.contains(m_pattern, na=False, case=False)]
-            df_forecast = df_forecast[df_forecast['Market'].isin(target_markets)]
-
-            df_supply = self.process_supply_fte(df_sch_raw)
-
-            # Merge Data
-            if not df_supply.empty and not df_forecast.empty:
-                df_supply['Date_Str'] = df_supply['Interval'].dt.strftime('%Y-%m-%d')
-                valid_dt = set(df_supply['Date_Str'].unique())
-                df_supply.drop(columns=['Date_Str'], inplace=True)
-                
-                df_forecast['Date_Str'] = df_forecast['Interval'].dt.strftime('%Y-%m-%d')
-                df_forecast = df_forecast[df_forecast['Date_Str'].isin(valid_dt)]
-                df_forecast = df_forecast.drop(columns=['Date_Str'])
-
-                # Filter by explicit date entries
-                start_d = self.opt_date_start.get().strip()
-                end_d = self.opt_date_end.get().strip()
-                if start_d == "Select Schedule" or end_d == "Select Schedule" or not start_d or not end_d:
-                    messagebox.showwarning("Warning", "Please strictly load schedule file(s) first and select a date range.")
-                    return
-                
-                start_dt = datetime.strptime(start_d, "%Y-%m-%d")
-                end_dt = datetime.strptime(end_d, "%Y-%m-%d")
-                
-                if (end_dt - start_dt).days < 0:
-                    messagebox.showerror("Error", "Start Date must be before or equal to End Date.")
-                    return
-                if (end_dt - start_dt).days >= 7:
-                    messagebox.showwarning("Warning", f"Maximum date range is 7 days. Your selection is {(end_dt - start_dt).days + 1} days. Please limit the range to 7 days or less.")
-                    return
-
-                df_supply_pivot = df_supply.pivot_table(index=['Interval', 'Market'], columns='Channel', values='FTE', aggfunc='sum').fillna(0).reset_index()
-                for c in ['Phone', 'Chat', 'Email', 'Dual']:
-                    if c not in df_supply_pivot.columns: df_supply_pivot[c] = 0.0
-
-                df_forecast_pivot = df_forecast.pivot_table(index=['Interval', 'Market'], columns='Channel', values=['Volume', 'AHT'], aggfunc='sum').fillna(0).reset_index()
-                df_forecast_pivot.columns = [f"{col[0]}_{col[1]}" if col[1] else col[0] for col in df_forecast_pivot.columns]
-                for c in ['Volume_Phone', 'Volume_Chat', 'Volume_Email', 'AHT_Phone', 'AHT_Chat', 'AHT_Email']:
-                    if c not in df_forecast_pivot.columns: df_forecast_pivot[c] = 0.0
-
-                df_sim = pd.merge(df_forecast_pivot, df_supply_pivot, on=['Interval', 'Market'], how='outer').fillna(0)
-                
-                df_sim['Date_Str'] = df_sim['Interval'].dt.strftime('%Y-%m-%d')
-                df_sim = df_sim[(df_sim['Date_Str'] >= start_d) & (df_sim['Date_Str'] <= end_d)]
-                df_sim.drop(columns=['Date_Str'], inplace=True)
-            else:
+            df_merged = self.core_math_engine(df_forecast, df_sch_raw, target_markets, market_hours, vol_mod, abs_mod, start_d, end_d)
+            if df_merged.empty:
                 messagebox.showerror("Parse Null", "One of the files resulted in zero valid records parsed after filtering.")
                 return
-
-            records = []
-            for _, row in df_sim.iterrows():
-                mkt = row['Market']
-                dt = row['Interval']
-                
-                # Fetch Market Multipliers dynamically
-                phone_aht = row['AHT_Phone']
-                chat_aht = row['AHT_Chat']
-                if mkt in self.market_vars:
-                    mvars = self.market_vars[mkt]
-                    val = mvars["ph_aht"].get()
-                    if val.strip(): phone_aht = float(val) * 60.0 # Convert minutes to sec
-                    val = mvars["ch_aht"].get()
-                    if val.strip(): chat_aht = float(val) * 60.0
-                    
-                    try: chat_conc = float(mvars["ch_conc"].get())
-                    except: chat_conc = 2.0
-                    try: occ = float(mvars["occ"].get()) / 100.0
-                    except: occ = 0.85
-                else:
-                    chat_conc = 2.0
-                    occ = 0.85
-
-                # Email Processing is removed as per requirements
-                
-                # Phone & Chat processing with Weighted Deficit
-                phone_vol = row['Volume_Phone'] * (1 + vol_mod)
-                chat_vol = row['Volume_Chat'] * (1 + vol_mod)
-                phone_fte_dedicated = row['Phone'] * (1 - abs_mod)
-                chat_fte_dedicated = row['Chat'] * (1 - abs_mod)
-                dual_fte = row['Dual'] * (1 - abs_mod)
-
-                req_phone = self.calc_req_agents(phone_vol, phone_aht, target_time=60, target_sla=0.80, interval_sec=900)
-                req_chat_scaled = self.calc_req_agents(chat_vol, chat_aht, target_time=30, target_sla=0.80, interval_sec=900)
-                req_chat = req_chat_scaled / chat_conc if chat_conc > 0 else 0
-
-                # Iterative RTA Balancing for Dual FTE
-                alloc_phone = 0.0
-                alloc_chat = 0.0
-                remaining_dual = dual_fte
-                
-                step = 0.1 # Fine-grained fractional allocation
-                while remaining_dual > 0:
-                    chunk = min(step, remaining_dual)
-                    curr_sla_p = self.erlang_c_sla(phone_fte_dedicated + alloc_phone, phone_vol, phone_aht, 60, 900)
-                    curr_sla_c = self.erlang_c_sla((chat_fte_dedicated + alloc_chat) * chat_conc, chat_vol, chat_aht, 30, 900)
-                    
-                    if curr_sla_p <= curr_sla_c:
-                        alloc_phone += chunk
-                    else:
-                        alloc_chat += chunk
-                        
-                    remaining_dual -= chunk
-                        
-                final_phone_fte = phone_fte_dedicated + alloc_phone
-                final_chat_fte = chat_fte_dedicated + alloc_chat
-
-                # Phone SLA
-                if final_phone_fte <= 0 and phone_vol <= 0:
-                    sla_phone = 1.0
-                elif final_phone_fte <= 0 and phone_vol > 0:
-                    sla_phone = 0.0
-                else:
-                    sla_phone = self.erlang_c_sla(final_phone_fte, phone_vol, phone_aht, target_time=60, interval_sec=900)
-                    max_occ_fte = final_phone_fte * occ
-                    req_p_occ = (phone_vol * phone_aht) / 900.0
-                    if req_p_occ > max_occ_fte and max_occ_fte > 0:
-                        sla_phone = min(sla_phone, max_occ_fte / req_p_occ)
-                
-                head_variance_phone = final_phone_fte - req_phone
-                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Phone', 'Volume': phone_vol, 'AHT': phone_aht, 'FTE': final_phone_fte, 'SLA': sla_phone, 'Head_Variance': head_variance_phone})
-
-                # Chat SLA
-                if final_chat_fte <= 0 and chat_vol <= 0:
-                    sla_chat = 1.0
-                elif final_chat_fte <= 0 and chat_vol > 0:
-                    sla_chat = 0.0
-                else:
-                    agents_scaled = final_chat_fte * chat_conc
-                    sla_chat = self.erlang_c_sla(agents_scaled, chat_vol, chat_aht, target_time=30, interval_sec=900)
-                    max_occ_slots = agents_scaled * occ
-                    req_c_occ = (chat_vol * chat_aht) / 900.0
-                    if req_c_occ > max_occ_slots and max_occ_slots > 0:
-                        sla_chat = min(sla_chat, max_occ_slots / req_c_occ)
-                
-                head_variance_chat = final_chat_fte - req_chat
-                records.append({'Interval': dt, 'Market': mkt, 'Channel': 'Chat', 'Volume': chat_vol, 'AHT': chat_aht, 'FTE': final_chat_fte, 'SLA': sla_chat, 'Head_Variance': head_variance_chat})
-
-            df_merged = pd.DataFrame(records)
-            
-            # Apply Market Working Hours Filter (Emails stay 24h)
-            valid_rows = []
-            for _, row in df_merged.iterrows():
-                is_val = True
-                mkt = row['Market']
-                if mkt in market_hours and row['Channel'] != 'Email':
-                    dt = row['Interval']
-                    is_weekend = dt.weekday() >= 5
-                    o, c = market_hours[mkt]["weekend"] if is_weekend else market_hours[mkt]["weekday"]
-                    tm = dt.strftime('%H:%M')
-                    if tm < o or tm >= c:
-                        is_val = False
-                valid_rows.append(is_val)
-            
-            df_merged = df_merged[valid_rows]
 
             # ---------------- PLOT PROCESSING ---------------- #
             df_merged['Market_Channel'] = df_merged['Market'] + " " + df_merged['Channel']
