@@ -19,11 +19,12 @@ class WFMApp(ctk.CTk):
         self.title("WFM SLA Outlook - Advanced Engine")
         self.geometry("1450x900")
         
+        self.grid_columnconfigure(0, weight=0, minsize=280)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        self.sidebar_frame = ctk.CTkFrame(self, width=320, corner_radius=0)
-        self.sidebar_frame.grid(row=0, column=0, sticky="nsew")
+        self.sidebar_frame = ctk.CTkFrame(self, width=280, corner_radius=0)
+        self.sidebar_frame.grid(row=0, column=0, sticky="ns")
         self.sidebar_frame.grid_rowconfigure(13, weight=1)
         
         self.logo_label = ctk.CTkLabel(self.sidebar_frame, text="WFM Studio Optimizer", font=ctk.CTkFont(size=20, weight="bold"))
@@ -329,6 +330,7 @@ class WFMApp(ctk.CTk):
             return
             
         emp_col = self.emp_col
+        df_sch_raw = self.df_sch_raw.copy()
         agent_schedules = df_sch_raw[df_sch_raw[emp_col].isin(selected_agents)]
         target_markets = []
         for m in self.market_vars.keys():
@@ -347,7 +349,6 @@ class WFMApp(ctk.CTk):
             }
 
         df_forecast = self.parse_fct(fct)
-        df_sch_raw = self.df_sch_raw.copy()
 
         tb_dates = []
         curr = start_dt
