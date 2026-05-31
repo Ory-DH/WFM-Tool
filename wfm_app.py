@@ -247,8 +247,11 @@ class WFMApp(ctk.CTk):
         self.opt_nh_end = ctk.CTkOptionMenu(controls_frame, values=["-"], state="disabled")
         self.opt_nh_end.pack(fill="x", padx=10, pady=5)
 
-        self.btn_run_nh = ctk.CTkButton(controls_frame, text="Run New Hire Recommender", command=lambda: threading.Thread(target=self.run_nh_thread).start())
-        self.btn_run_nh.pack(fill="x", padx=10, pady=20)
+        self.btn_run_nh_fast = ctk.CTkButton(controls_frame, text="Fast Recommendation", command=lambda: threading.Thread(target=self.run_nh_thread, args=("fast",)).start())
+        self.btn_run_nh_fast.pack(fill="x", padx=10, pady=(20, 5))
+
+        self.btn_run_nh_deep = ctk.CTkButton(controls_frame, text="Deep Simulation (Thorough)", command=lambda: threading.Thread(target=self.run_nh_thread, args=("deep",)).start(), fg_color="gray40")
+        self.btn_run_nh_deep.pack(fill="x", padx=10, pady=5)
         
         self.lbl_nh_progress = ctk.CTkLabel(controls_frame, text="", text_color="gray")
         self.lbl_nh_progress.pack(pady=5)
@@ -257,16 +260,30 @@ class WFMApp(ctk.CTk):
         self.nh_output_frame = ctk.CTkFrame(self.tab_nh)
         self.nh_output_frame.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=10, pady=10)
 
-        ctk.CTkLabel(self.nh_output_frame, text="Recommended New Hire Schedules", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=10)
+        ctk.CTkLabel(self.nh_output_frame, text="New Hire Recommendations", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=10)
         
         self.lbl_nh_sla = ctk.CTkLabel(self.nh_output_frame, text="", font=ctk.CTkFont(size=14))
         self.lbl_nh_sla.pack(pady=5)
 
-        self.nh_table_frame = ctk.CTkScrollableFrame(self.nh_output_frame, fg_color="transparent")
-        self.nh_table_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        self.nh_results_tabview = ctk.CTkTabview(self.nh_output_frame)
+        self.nh_results_tabview.pack(fill="both", expand=True, padx=10, pady=5)
         
-        lbl_empty_nh = ctk.CTkLabel(self.nh_table_frame, text="Provide parameters & click Run.", text_color="gray")
+        self.tab_nh_roster = self.nh_results_tabview.add("NH Roster")
+        self.tab_nh_daily = self.nh_results_tabview.add("Daily SLA")
+        self.tab_nh_heatmap = self.nh_results_tabview.add("Interval Heatmap")
+        
+        self.nh_table_frame = ctk.CTkScrollableFrame(self.tab_nh_roster, fg_color="transparent")
+        self.nh_table_frame.pack(fill="both", expand=True, padx=5, pady=5)
+        
+        lbl_empty_nh = ctk.CTkLabel(self.nh_table_frame, text="Provide parameters & click a Run button.", text_color="gray")
         lbl_empty_nh.pack(pady=20)
+        
+        self.nh_daily_frame = ctk.CTkScrollableFrame(self.tab_nh_daily, fg_color="transparent")
+        self.nh_daily_frame.pack(fill="both", expand=True, padx=5, pady=5)
+        
+        self.nh_heatmap_frame = ctk.CTkScrollableFrame(self.tab_nh_heatmap, fg_color="transparent")
+        self.nh_heatmap_frame.pack(fill="both", expand=True, padx=5, pady=5)
+
 
     def load_fct(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel Files", "*.xlsx *.xls")])
@@ -677,8 +694,8 @@ class WFMApp(ctk.CTk):
             
         self.lbl_progress.configure(text=f"Optimization completed ({mode.upper()}).")
 
-    def run_nh_thread(self):
-        self.lbl_nh_progress.configure(text="Starting New Hire Recommender...")
+    def run_nh_thread(self, mode="deep"):
+        self.lbl_nh_progress.configure(text=f"Starting New Hire Recommender ({mode.upper()})...")
         try:
             num_hires = int(self.entry_nh_count.get())
         except ValueError:
@@ -740,6 +757,7 @@ class WFMApp(ctk.CTk):
             init_overall_sla = np.mean(init_slas) if init_slas else 0
             
         original_overall_sla = init_overall_sla
+        original_daily_slas = init_slas.copy()
             
         shift_starts = []
         for h in range(6, 18):
@@ -755,6 +773,16 @@ class WFMApp(ctk.CTk):
             best_desc = None
             best_overall_sla = init_overall_sla
             
+            # Pre-calculate deficit for Fast mode
+            if mode == "fast":
+                deficit_map = {}
+                for d_str in tb_dates:
+                    df_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+                    if not df_merged.empty:
+                        for _, row in df_merged.iterrows():
+                            time_str = row['Interval'].strftime("%H:%M")
+                            deficit_map[(d_str, time_str)] = deficit_map.get((d_str, time_str), 0) + row['Head_Variance']
+                            
             for st_time in shift_starts:
                 st_dt = datetime.strptime(st_time, "%H:%M")
                 open_str_wk, close_str_wk = market_hours[target_mkt]["weekday"]
@@ -829,52 +857,85 @@ class WFMApp(ctk.CTk):
                         
                     if not dummy_rows_for_nh: continue
                     
-                    df_test = pd.concat([df_sch_current, pd.DataFrame(dummy_rows_for_nh)], ignore_index=True)
-                    
-                    test_slas = []
-                    test_vols = []
-                    for d_str in tb_dates:
-                        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
-                        if dt_obj.weekday() in off_pair:
-                            # Use initial SLA for off days to save calculation time
-                            idx = tb_dates.index(d_str)
-                            test_slas.append(init_slas[idx])
-                            test_vols.append(init_vols[idx])
-                        else:
-                            df_merged = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, d_str, d_str)
-                            if not df_merged.empty:
-                                test_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
-                                test_vols.append(df_merged['Volume'].sum())
+                    if mode == "fast":
+                        coverage_score = 0
+                        for d_str in tb_dates:
+                            dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                            if dt_obj.weekday() in off_pair: continue
+                            
+                            curr_dt = st_dt
+                            for i in range(36):
+                                time_str = curr_dt.strftime("%H:%M")
+                                head_val = 0 if i == 6 or (14 <= i <= 17) or i == 30 else 1
+                                variance = deficit_map.get((d_str, time_str), 0)
+                                if variance < 0:
+                                    coverage_score += min(-variance, head_val)
+                                curr_dt += timedelta(minutes=15)
                                 
-                    if sum(test_vols) > 0:
-                        test_overall_sla = np.average(test_slas, weights=test_vols)
+                        if coverage_score > best_lift:
+                            best_lift = coverage_score
+                            best_dummy_rows = dummy_rows_for_nh
+                            best_desc = {
+                                "Shift": f"{st_time}-{end_dt.strftime('%H:%M')}",
+                                "Days Off": ", ".join(desc_off_days),
+                                "Skill": "Phone & Chat"
+                            }
                     else:
-                        test_overall_sla = np.mean(test_slas) if test_slas else 0
+                        df_test = pd.concat([df_sch_current, pd.DataFrame(dummy_rows_for_nh)], ignore_index=True)
                         
-                    lift = test_overall_sla - init_overall_sla
-                    
-                    if lift > best_lift:
-                        best_lift = lift
-                        best_dummy_rows = dummy_rows_for_nh
-                        best_overall_sla = test_overall_sla
-                        best_desc = {
-                            "Shift": f"{st_time}-{end_dt.strftime('%H:%M')}",
-                            "Days Off": ", ".join(desc_off_days),
-                            "Skill": "Phone & Chat"
-                        }
+                        test_slas = []
+                        test_vols = []
+                        for d_str in tb_dates:
+                            dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                            if dt_obj.weekday() in off_pair:
+                                # Use initial SLA for off days to save calculation time
+                                idx = tb_dates.index(d_str)
+                                test_slas.append(init_slas[idx])
+                                test_vols.append(init_vols[idx])
+                            else:
+                                df_merged = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, d_str, d_str)
+                                if not df_merged.empty:
+                                    test_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                                    test_vols.append(df_merged['Volume'].sum())
+                                    
+                        if sum(test_vols) > 0:
+                            test_overall_sla = np.average(test_slas, weights=test_vols)
+                        else:
+                            test_overall_sla = np.mean(test_slas) if test_slas else 0
+                            
+                        lift = test_overall_sla - init_overall_sla
+                        
+                        if lift > best_lift:
+                            best_lift = lift
+                            best_dummy_rows = dummy_rows_for_nh
+                            best_overall_sla = test_overall_sla
+                            best_desc = {
+                                "Shift": f"{st_time}-{end_dt.strftime('%H:%M')}",
+                                "Days Off": ", ".join(desc_off_days),
+                                "Skill": "Phone & Chat"
+                            }
                         
             if best_desc:
                 df_sch_current = pd.concat([df_sch_current, pd.DataFrame(best_dummy_rows)], ignore_index=True)
-                init_overall_sla = best_overall_sla
                 
-                # Recalculate daily init array to be accurate for next NH
+                # Recalculate daily init array to be accurate for next NH and output SLA lift in both modes
                 init_slas = []
+                init_vols = []
                 for d_str in tb_dates:
                     df_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
                     if not df_merged.empty:
                         init_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                        init_vols.append(df_merged['Volume'].sum())
                     else:
                         init_slas.append(0.0)
+                        init_vols.append(0)
+                        
+                if sum(init_vols) > 0:
+                    best_overall_sla = np.average(init_slas, weights=init_vols)
+                else:
+                    best_overall_sla = np.mean(init_slas) if init_slas else 0
+                    
+                init_overall_sla = best_overall_sla
                         
                 nh_results.append({
                     "NH": f"NH {nh_idx+1}",
@@ -882,8 +943,21 @@ class WFMApp(ctk.CTk):
                     "Shift": best_desc["Shift"],
                     "Days Off": best_desc["Days Off"],
                     "Lift": best_lift,
-                    "New SLA": best_overall_sla
+                    "New SLA": best_overall_sla,
+                    "Daily SLAs": init_slas.copy()
                 })
+                
+        # Calculate Final Data for Heatmap and Daily Stats
+        all_merged_dfs = []
+        for d_str in tb_dates:
+            df_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+            if not df_merged.empty:
+                df_merged['Date_Str'] = d_str
+                # Add a 30min bucket string
+                df_merged['30min'] = df_merged['Interval'].dt.floor('30min').dt.strftime('%H:%M')
+                all_merged_dfs.append(df_merged)
+                
+        final_merged_df = pd.concat(all_merged_dfs, ignore_index=True) if all_merged_dfs else pd.DataFrame()
                 
         # Update UI
         for widget in self.nh_table_frame.winfo_children():
@@ -903,10 +977,38 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.nh_table_frame, text=res["Skill"]).grid(row=row+1, column=1, padx=10, pady=5)
             ctk.CTkLabel(self.nh_table_frame, text=res["Shift"]).grid(row=row+1, column=2, padx=10, pady=5)
             ctk.CTkLabel(self.nh_table_frame, text=res["Days Off"]).grid(row=row+1, column=3, padx=10, pady=5)
+            
+        # Daily SLA rendering
+        for widget in self.nh_daily_frame.winfo_children():
+            widget.destroy()
+            
+        final_daily_slas = nh_results[-1]["Daily SLAs"] if nh_results else original_daily_slas
+        
+        headers_daily = ["Date", "SLA Before (Base)", "SLA After (New Hires)"]
+        for col, text in enumerate(headers_daily):
+            ctk.CTkLabel(self.nh_daily_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+            
+        for i, d_str in enumerate(tb_dates):
+            ctk.CTkLabel(self.nh_daily_frame, text=d_str).grid(row=i+1, column=0, padx=10, pady=5)
+            ctk.CTkLabel(self.nh_daily_frame, text=f"{original_daily_slas[i] * 100:.2f}%").grid(row=i+1, column=1, padx=10, pady=5)
+            
+            post_sla = final_daily_slas[i]
+            post_color = "green" if post_sla >= 0.8 else "red"
+            ctk.CTkLabel(self.nh_daily_frame, text=f"{post_sla * 100:.2f}%", text_color=post_color).grid(row=i+1, column=2, padx=10, pady=5)
+            
+        # Total Period SLA row
+        row_idx = len(tb_dates) + 1
+        ctk.CTkLabel(self.nh_daily_frame, text="Total Period", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=0, padx=10, pady=5)
+        ctk.CTkLabel(self.nh_daily_frame, text=f"{original_overall_sla * 100:.2f}%", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=1, padx=10, pady=5)
         
         final_sla = nh_results[-1]["New SLA"]
+        ctk.CTkLabel(self.nh_daily_frame, text=f"{final_sla * 100:.2f}%", font=ctk.CTkFont(weight="bold"), text_color="green" if final_sla >= 0.8 else "red").grid(row=row_idx, column=2, padx=10, pady=5)
+
+        # Interval Heatmap Rendering
+        self.render_heatmap(final_merged_df, parent_frame=self.nh_heatmap_frame)
+
         self.lbl_nh_sla.configure(text=f"Aggregate Weekly SLA: {original_overall_sla * 100:.2f}% (Before) ➔ {final_sla * 100:.2f}% (After)")
-        self.lbl_nh_progress.configure(text="Optimization completed.")
+        self.lbl_nh_progress.configure(text=f"Optimization completed ({mode.upper()}).")
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
@@ -1357,16 +1459,19 @@ class WFMApp(ctk.CTk):
         except Exception as e:
             messagebox.showerror("Simulation Error", str(e))
 
-    def render_heatmap(self, df):
-        for widget in self.plot_frame.winfo_children(): widget.destroy()
+    def render_heatmap(self, df, parent_frame=None):
+        if parent_frame is None:
+            parent_frame = self.plot_frame
+            
+        for widget in parent_frame.winfo_children(): widget.destroy()
 
         if df.empty:
-            ctk.CTkLabel(self.plot_frame, text="No Data to display for given range/hours.").pack(fill="both")
+            ctk.CTkLabel(parent_frame, text="No Data to display.").pack(fill="both")
             return
-
+            
         df_plot = df[df['Channel'].isin(['Phone', 'Chat'])].copy()
         if df_plot.empty:
-            ctk.CTkLabel(self.plot_frame, text="No Phone or Chat Data to display.").pack(fill="both")
+            ctk.CTkLabel(parent_frame, text="No Phone or Chat Data to display.").pack(fill="both")
             return
             
         df_plot['Date_Str'] = df_plot['Interval'].dt.strftime('%d/%m')
@@ -1489,7 +1594,7 @@ class WFMApp(ctk.CTk):
 
         plt.tight_layout()
 
-        canvas = FigureCanvasTkAgg(fig, master=self.plot_frame)
+        canvas = FigureCanvasTkAgg(fig, master=parent_frame)
         canvas.draw()
         canvas.get_tk_widget().pack(fill=ctk.BOTH, expand=True)
 
