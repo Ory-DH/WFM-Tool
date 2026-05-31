@@ -412,6 +412,19 @@ class WFMApp(ctk.CTk):
                     df_sch_current = df_sch_mod.copy()
                     current_sla = mod_sla
                     
+                    dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                    base_date_str = dt_obj.strftime("%m/%d/%Y")
+                    is_weekend = dt_obj.weekday() >= 5
+                    open_str, close_str = market_hours[target_markets[0]]["weekend"] if is_weekend else market_hours[target_markets[0]]["weekday"]
+                    
+                    def parse_mnts(t_str):
+                        parts = t_str.split(':')
+                        return int(parts[0]) * 60 + int(parts[1])
+                        
+                    open_mins = parse_mnts(open_str)
+                    close_mins = parse_mnts(close_str)
+                    if close_mins <= open_mins: close_mins += 24*60
+                    
                     if mode == "deep":
                         shift_starts = []
                         for h in range(6, 18):  # Business hours 06:00 to 17:30
@@ -426,12 +439,14 @@ class WFMApp(ctk.CTk):
                             best_start = None
                             best_dummy_row = None
                             
-                            dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
-                            base_date_str = dt_obj.strftime("%m/%d/%Y")
-                            
                             for st_time in shift_starts:
                                 st_dt = datetime.strptime(st_time, "%H:%M")
                                 end_dt = st_dt + timedelta(hours=9)
+                                
+                                st_mins = st_dt.hour * 60 + st_dt.minute
+                                end_mins = st_mins + 9 * 60
+                                if st_mins < open_mins or end_mins > close_mins:
+                                    continue
                                 
                                 start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
                                 end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
@@ -483,16 +498,25 @@ class WFMApp(ctk.CTk):
                             shift_profile[14:18] = 0
                             shift_profile[30] = 0
                             
-                            dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
-                            base_date_str = dt_obj.strftime("%m/%d/%Y")
-
                             if len(intervals) > shift_len:
                                 for _ in range(50):
+                                    if current_sla >= target_sla:
+                                        break
+                                        
                                     best_reduction = 0
                                     best_start_idx = 0
                                     best_start = None
                                     
                                     for start_idx in range(len(intervals) - shift_len + 1):
+                                        st_time_obj = intervals[start_idx]
+                                        if st_time_obj.minute not in [0, 30]:
+                                            continue
+                                            
+                                        st_mins = st_time_obj.hour * 60 + st_time_obj.minute
+                                        end_mins = st_mins + 9 * 60
+                                        if st_mins < open_mins or end_mins > close_mins:
+                                            continue
+                                            
                                         slice_def = deficit_array[start_idx:start_idx+shift_len]
                                         covered = np.minimum(np.maximum(-slice_def, 0), shift_profile)
                                         reduction = covered.sum()
@@ -528,12 +552,11 @@ class WFMApp(ctk.CTk):
                                         }])
                                         df_sch_current = pd.concat([df_sch_current, dummy_row], ignore_index=True)
                                         backfill_shifts.append(f"{best_start}-{end_dt.strftime('%H:%M')} (Phone & Chat)")
+                                        
+                                        df_test_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+                                        current_sla = np.average(df_test_merged['SLA'], weights=df_test_merged['Volume']) if df_test_merged['Volume'].sum() > 0 else df_test_merged['SLA'].mean()
                                     else:
                                         break
-                                        
-                            if backfill_shifts:
-                                df_test_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
-                                current_sla = np.average(df_test_merged['SLA'], weights=df_test_merged['Volume']) if df_test_merged['Volume'].sum() > 0 else df_test_merged['SLA'].mean()
                         
                     from collections import Counter
                     counts = Counter(backfill_shifts)
