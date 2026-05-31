@@ -365,7 +365,7 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.sc_agent_frame, text="No agents found for this market.", text_color="gray").pack(pady=20)
             return
 
-        headers = ["Agent Name", "Current Baseline", "Modify Skill?", "New Start Time", "Days Off (2 cons)"]
+        headers = ["Agent Name", "Modify Skill?", "New Start Time", "Days Off"]
         for col, text in enumerate(headers):
             ctk.CTkLabel(self.sc_agent_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=5, pady=5)
             
@@ -374,7 +374,12 @@ class WFMApp(ctk.CTk):
             shift_starts.append(f"{h:02d}:00")
             shift_starts.append(f"{h:02d}:30")
             
-        days_off_opts = ["Unchanged", "Mon-Tue", "Tue-Wed", "Wed-Thu", "Thu-Fri", "Fri-Sat", "Sat-Sun", "Sun-Mon"]
+        days_list = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        days_off_opts = ["Unchanged"]
+        for i in range(len(days_list)):
+            for j in range(i+1, len(days_list)):
+                days_off_opts.append(f"{days_list[i]}-{days_list[j]}")
+                
         skill_opts = ["Unchanged", "Phone & Chat", "Phone", "Chat"]
 
         self.sc_agent_vars = {}
@@ -382,31 +387,17 @@ class WFMApp(ctk.CTk):
         for i, agent in enumerate(agents):
             ctk.CTkLabel(self.sc_agent_frame, text=agent).grid(row=i+1, column=0, padx=5, pady=5)
             
-            # Find baseline info for display
-            agent_mask = df_sch_mod[self.emp_col] == agent
-            agent_rows = df_sch_mod[agent_mask]
-            st_text = "Mixed/Unknown"
-            if not agent_rows.empty:
-                shifts = agent_rows['Shift Assignment'].dropna().tolist()
-                valid_shifts = [s for s in shifts if "Off" not in str(s) and "Time" not in str(s)]
-                if valid_shifts:
-                    m = re.search(r'(\d{2}:\d{2}\s*[AP]M)\s*-', str(valid_shifts[0]))
-                    if m:
-                        st_text = m.group(1)
-            
-            ctk.CTkLabel(self.sc_agent_frame, text=st_text, text_color="gray").grid(row=i+1, column=1, padx=5, pady=5)
-            
             skill_var = ctk.StringVar(value="Unchanged")
             opt_skill = ctk.CTkOptionMenu(self.sc_agent_frame, variable=skill_var, values=skill_opts, width=120)
-            opt_skill.grid(row=i+1, column=2, padx=5, pady=5)
+            opt_skill.grid(row=i+1, column=1, padx=5, pady=5)
             
             start_var = ctk.StringVar(value="Unchanged")
             opt_start = ctk.CTkOptionMenu(self.sc_agent_frame, variable=start_var, values=shift_starts, width=100)
-            opt_start.grid(row=i+1, column=3, padx=5, pady=5)
+            opt_start.grid(row=i+1, column=2, padx=5, pady=5)
             
             days_off_var = ctk.StringVar(value="Unchanged")
-            opt_days = ctk.CTkOptionMenu(self.sc_agent_frame, variable=days_off_var, values=days_off_opts, width=100)
-            opt_days.grid(row=i+1, column=4, padx=5, pady=5)
+            opt_days = ctk.CTkOptionMenu(self.sc_agent_frame, variable=days_off_var, values=days_off_opts, width=110)
+            opt_days.grid(row=i+1, column=3, padx=5, pady=5)
             
             self.sc_agent_vars[agent] = {
                 "skill": skill_var,
@@ -478,15 +469,11 @@ class WFMApp(ctk.CTk):
         # Remove modified agents entirely from current copy
         df_sch_sim = df_sch_current[~df_sch_current[emp_col].isin(mod_agent_names)].copy()
         
-        days_off_map = {
-            "Mon-Tue": (0, 1),
-            "Tue-Wed": (1, 2),
-            "Wed-Thu": (2, 3),
-            "Thu-Fri": (3, 4),
-            "Fri-Sat": (4, 5),
-            "Sat-Sun": (5, 6),
-            "Sun-Mon": (6, 0)
-        }
+        days_off_map = {}
+        days_list = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        for i in range(len(days_list)):
+            for j in range(i+1, len(days_list)):
+                days_off_map[f"{days_list[i]}-{days_list[j]}"] = (i, j)
         
         new_rows = []
         # Fallback values from original schedule
