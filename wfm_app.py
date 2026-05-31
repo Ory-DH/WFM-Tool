@@ -81,11 +81,13 @@ class WFMApp(ctk.CTk):
         self.tab_market = self.tabview.add("Market Config")
         self.tab_tb = self.tabview.add("Team Building Optimizer")
         self.tab_nh = self.tabview.add("New Hire Recommender")
+        self.tab_sc = self.tabview.add("Shift Change Simulator")
 
         self.setup_dashboard_tab()
         self.setup_market_config_tab()
         self.setup_tb_optimizer_tab()
         self.setup_nh_tab()
+        self.setup_sc_tab()
 
     def setup_dashboard_tab(self):
         self.tab_dashboard.grid_columnconfigure(0, weight=3)
@@ -285,6 +287,326 @@ class WFMApp(ctk.CTk):
         self.nh_heatmap_frame.pack(fill="both", expand=True, padx=5, pady=5)
 
 
+    def setup_sc_tab(self):
+        self.tab_sc.grid_columnconfigure(0, weight=1)
+        self.tab_sc.grid_columnconfigure(1, weight=3)
+        self.tab_sc.grid_rowconfigure(1, weight=1)
+
+        # Controls Frame
+        controls_frame = ctk.CTkFrame(self.tab_sc, width=300)
+        controls_frame.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=10, pady=10)
+        controls_frame.grid_propagate(False)
+
+        ctk.CTkLabel(controls_frame, text="Shift Change Config", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=10)
+
+        ctk.CTkLabel(controls_frame, text="Target Market:").pack(anchor="w", padx=10)
+        self.opt_sc_market = ctk.CTkOptionMenu(controls_frame, values=["None"])
+        self.opt_sc_market.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(controls_frame, text="Date Range (7 Days):").pack(anchor="w", padx=10, pady=(10, 0))
+        self.opt_sc_start = ctk.CTkOptionMenu(controls_frame, values=["-"], command=self.on_sc_start_change)
+        self.opt_sc_start.pack(fill="x", padx=10, pady=5)
+        self.opt_sc_end = ctk.CTkOptionMenu(controls_frame, values=["-"], state="disabled")
+        self.opt_sc_end.pack(fill="x", padx=10, pady=5)
+
+        self.btn_sc_load_agents = ctk.CTkButton(controls_frame, text="Load Agents", command=self.load_sc_agents)
+        self.btn_sc_load_agents.pack(fill="x", padx=10, pady=(20, 5))
+
+        self.btn_sc_run = ctk.CTkButton(controls_frame, text="Run SLA Simulation", command=lambda: threading.Thread(target=self.run_sc_thread).start(), fg_color="green", hover_color="darkgreen")
+        self.btn_sc_run.pack(fill="x", padx=10, pady=5)
+        
+        self.lbl_sc_progress = ctk.CTkLabel(controls_frame, text="", text_color="gray")
+        self.lbl_sc_progress.pack(pady=5)
+
+        # Output Frame
+        self.sc_output_frame = ctk.CTkFrame(self.tab_sc)
+        self.sc_output_frame.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=10, pady=10)
+        self.sc_output_frame.grid_rowconfigure(0, weight=2)
+        self.sc_output_frame.grid_rowconfigure(1, weight=1)
+        self.sc_output_frame.grid_columnconfigure(0, weight=1)
+
+        # Agent Grid Frame
+        self.sc_agent_frame = ctk.CTkScrollableFrame(self.sc_output_frame)
+        self.sc_agent_frame.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
+        ctk.CTkLabel(self.sc_agent_frame, text="Select parameters and Load Agents", text_color="gray").pack(pady=20)
+
+        # Daily SLA Frame
+        self.sc_daily_frame = ctk.CTkScrollableFrame(self.sc_output_frame)
+        self.sc_daily_frame.grid(row=1, column=0, sticky="nsew", padx=5, pady=5)
+        ctk.CTkLabel(self.sc_daily_frame, text="Simulation results will appear here", text_color="gray").pack(pady=20)
+
+    def load_sc_agents(self):
+        if not hasattr(self, 'df_sch_raw') or self.df_sch_raw.empty:
+            messagebox.showwarning("Warning", "Please load schedule file first.")
+            return
+
+        target_mkt = self.opt_sc_market.get()
+        if target_mkt == "None":
+            messagebox.showwarning("Warning", "Please select a target market.")
+            return
+            
+        start_date = self.opt_sc_start.get()
+        end_date = self.opt_sc_end.get()
+        if start_date == "-" or end_date == "-":
+            messagebox.showwarning("Warning", "Please select a valid date range.")
+            return
+            
+        # Get agents for market
+        self.emp_col = next((c for c in ['Employee Name', 'Name', 'Agent'] if c in self.df_sch_raw.columns), None)
+        if not self.emp_col: return
+
+        df_sch_mod = self.df_sch_raw[self.df_sch_raw['Scheduling Period'].str.contains(target_mkt, na=False, case=False)]
+        agents = sorted(df_sch_mod[self.emp_col].dropna().unique())
+        
+        for widget in self.sc_agent_frame.winfo_children():
+            widget.destroy()
+            
+        if not agents:
+            ctk.CTkLabel(self.sc_agent_frame, text="No agents found for this market.", text_color="gray").pack(pady=20)
+            return
+
+        headers = ["Agent Name", "Current Baseline", "Modify Skill?", "New Start Time", "Days Off (2 cons)"]
+        for col, text in enumerate(headers):
+            ctk.CTkLabel(self.sc_agent_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=5, pady=5)
+            
+        shift_starts = ["Unchanged"]
+        for h in range(6, 18):
+            shift_starts.append(f"{h:02d}:00")
+            shift_starts.append(f"{h:02d}:30")
+            
+        days_off_opts = ["Unchanged", "Mon-Tue", "Tue-Wed", "Wed-Thu", "Thu-Fri", "Fri-Sat", "Sat-Sun", "Sun-Mon"]
+        skill_opts = ["Unchanged", "Phone & Chat", "Phone", "Chat"]
+
+        self.sc_agent_vars = {}
+        
+        for i, agent in enumerate(agents):
+            ctk.CTkLabel(self.sc_agent_frame, text=agent).grid(row=i+1, column=0, padx=5, pady=5)
+            
+            # Find baseline info for display
+            agent_mask = df_sch_mod[self.emp_col] == agent
+            agent_rows = df_sch_mod[agent_mask]
+            st_text = "Mixed/Unknown"
+            if not agent_rows.empty:
+                shifts = agent_rows['Shift Assignment'].dropna().tolist()
+                valid_shifts = [s for s in shifts if "Off" not in str(s) and "Time" not in str(s)]
+                if valid_shifts:
+                    m = re.search(r'(\d{2}:\d{2}\s*[AP]M)\s*-', str(valid_shifts[0]))
+                    if m:
+                        st_text = m.group(1)
+            
+            ctk.CTkLabel(self.sc_agent_frame, text=st_text, text_color="gray").grid(row=i+1, column=1, padx=5, pady=5)
+            
+            skill_var = ctk.StringVar(value="Unchanged")
+            opt_skill = ctk.CTkOptionMenu(self.sc_agent_frame, variable=skill_var, values=skill_opts, width=120)
+            opt_skill.grid(row=i+1, column=2, padx=5, pady=5)
+            
+            start_var = ctk.StringVar(value="Unchanged")
+            opt_start = ctk.CTkOptionMenu(self.sc_agent_frame, variable=start_var, values=shift_starts, width=100)
+            opt_start.grid(row=i+1, column=3, padx=5, pady=5)
+            
+            days_off_var = ctk.StringVar(value="Unchanged")
+            opt_days = ctk.CTkOptionMenu(self.sc_agent_frame, variable=days_off_var, values=days_off_opts, width=100)
+            opt_days.grid(row=i+1, column=4, padx=5, pady=5)
+            
+            self.sc_agent_vars[agent] = {
+                "skill": skill_var,
+                "start": start_var,
+                "days_off": days_off_var
+            }
+    def run_sc_thread(self):
+        self.lbl_sc_progress.configure(text="Starting SLA Simulation...")
+        
+        target_mkt = self.opt_sc_market.get()
+        start_date = self.opt_sc_start.get()
+        fct = self.fct_path.get()
+        
+        if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
+            self.lbl_sc_progress.configure(text="Error: Schedule not loaded")
+            return
+            
+        if not hasattr(self, 'sc_agent_vars') or not self.sc_agent_vars:
+            self.lbl_sc_progress.configure(text="Error: No agents loaded")
+            return
+            
+        market_hours = {}
+        for mkt, vars in self.market_vars.items():
+            market_hours[mkt] = {
+                "weekday": (vars["wd_o"].get(), vars["wd_c"].get()),
+                "weekend": (vars["we_o"].get(), vars["we_c"].get())
+            }
+            
+        df_forecast = self.parse_fct(fct)
+        df_sch_current = self.df_sch_raw.copy()
+        target_markets = [target_mkt]
+        
+        tb_dates = []
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        curr = start_dt
+        for _ in range(7):
+            tb_dates.append(curr.strftime("%Y-%m-%d"))
+            curr += timedelta(days=1)
+            
+        # 1) Calculate baseline SLA
+        init_slas = []
+        init_vols = []
+        for d_str in tb_dates:
+            df_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+            if not df_merged.empty:
+                init_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                init_vols.append(df_merged['Volume'].sum())
+            else:
+                init_slas.append(0.0)
+                init_vols.append(0)
+                
+        if sum(init_vols) > 0:
+            init_overall_sla = np.average(init_slas, weights=init_vols)
+        else:
+            init_overall_sla = np.mean(init_slas) if init_slas else 0
+            
+        # 2) Process modified agents
+        modified_agents = []
+        for agent, vars in self.sc_agent_vars.items():
+            s = vars["skill"].get()
+            st = vars["start"].get()
+            do = vars["days_off"].get()
+            if s != "Unchanged" or st != "Unchanged" or do != "Unchanged":
+                modified_agents.append((agent, s, st, do))
+                
+        emp_col = self.emp_col
+        mod_agent_names = [x[0] for x in modified_agents]
+        
+        # Remove modified agents entirely from current copy
+        df_sch_sim = df_sch_current[~df_sch_current[emp_col].isin(mod_agent_names)].copy()
+        
+        days_off_map = {
+            "Mon-Tue": (0, 1),
+            "Tue-Wed": (1, 2),
+            "Wed-Thu": (2, 3),
+            "Thu-Fri": (3, 4),
+            "Fri-Sat": (4, 5),
+            "Sat-Sun": (5, 6),
+            "Sun-Mon": (6, 0)
+        }
+        
+        new_rows = []
+        # Fallback values from original schedule
+        for agent, skill_opt, start_opt, do_opt in modified_agents:
+            agent_original = df_sch_current[df_sch_current[emp_col] == agent]
+            
+            # Find an original start time & skill if unmodified
+            fallback_st = None
+            fallback_skill = "Phone & Chat"
+            fallback_off_pair = None
+            orig_off_days = []
+            
+            for d_str in tb_dates:
+                dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                base_date_str = dt_obj.strftime("%m/%d/%Y")
+                wd = dt_obj.weekday()
+                
+                # Check original schedule on this day
+                orig_day = agent_original[agent_original['Date'] == base_date_str]
+                if not orig_day.empty:
+                    shift_ass = str(orig_day.iloc[0].get('Shift Assignment', ''))
+                    # Match time
+                    time_match = re.search(r'(\d{2}:\d{2}\s*[AP]M)\s*-', shift_ass)
+                    if time_match and not fallback_st:
+                        time_str = time_match.group(1)
+                        try:
+                            fallback_st = datetime.strptime(time_str, "%I:%M %p").strftime("%H:%M")
+                        except: pass
+                    
+                    if "Phone & Chat" in shift_ass: fallback_skill = "Phone & Chat"
+                    elif "Phone" in shift_ass: fallback_skill = "Phone"
+                    elif "Chat" in shift_ass: fallback_skill = "Chat"
+                else:
+                    orig_off_days.append(wd)
+                    
+            if len(orig_off_days) >= 2:
+                for opt, pair in days_off_map.items():
+                    if pair[0] in orig_off_days and pair[1] in orig_off_days:
+                        fallback_off_pair = pair
+                        break
+            
+            # Final choices
+            final_skill = skill_opt if skill_opt != "Unchanged" else fallback_skill
+            final_start = start_opt if start_opt != "Unchanged" else (fallback_st if fallback_st else "08:00")
+            final_off_pair = days_off_map.get(do_opt, fallback_off_pair if fallback_off_pair else (5, 6))
+            
+            # Generate 7 days for this agent
+            st_dt = datetime.strptime(final_start, "%H:%M")
+            end_dt = st_dt + timedelta(hours=9)
+            b1_s = st_dt + timedelta(hours=1.5)
+            b1_e = b1_s + timedelta(minutes=15)
+            l_s = st_dt + timedelta(hours=3.5)
+            l_e = l_s + timedelta(hours=1)
+            b2_s = st_dt + timedelta(hours=7.5)
+            b2_e = b2_s + timedelta(minutes=15)
+            
+            for d_str in tb_dates:
+                dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                base_date_str = dt_obj.strftime("%m/%d/%Y")
+                wd = dt_obj.weekday()
+                
+                if wd in final_off_pair:
+                    continue
+                    
+                start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                shift_assign_str = f"{start_str} - {end_str} {final_skill}"
+                events_str = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')} ; Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')} ; Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
+                
+                new_rows.append({
+                    "Date": base_date_str,
+                    "Scheduling Period": target_mkt,
+                    "Shift Assignment": shift_assign_str,
+                    "Shift Events": events_str,
+                    emp_col: agent
+                })
+                
+        if new_rows:
+            df_sch_sim = pd.concat([df_sch_sim, pd.DataFrame(new_rows)], ignore_index=True)
+            
+        # 3) Calculate Simulated SLA
+        sim_slas = []
+        sim_vols = []
+        for d_str in tb_dates:
+            df_merged = self.core_math_engine(df_forecast, df_sch_sim, target_markets, market_hours, d_str, d_str)
+            if not df_merged.empty:
+                sim_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                sim_vols.append(df_merged['Volume'].sum())
+            else:
+                sim_slas.append(0.0)
+                sim_vols.append(0)
+                
+        if sum(sim_vols) > 0:
+            sim_overall_sla = np.average(sim_slas, weights=sim_vols)
+        else:
+            sim_overall_sla = np.mean(sim_slas) if sim_slas else 0
+            
+        # Update UI Table
+        for widget in self.sc_daily_frame.winfo_children():
+            widget.destroy()
+            
+        headers_daily = ["Date", "SLA Before (Base)", "SLA After (Simulated)"]
+        for col, text in enumerate(headers_daily):
+            ctk.CTkLabel(self.sc_daily_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+            
+        for i, d_str in enumerate(tb_dates):
+            ctk.CTkLabel(self.sc_daily_frame, text=d_str).grid(row=i+1, column=0, padx=10, pady=5)
+            ctk.CTkLabel(self.sc_daily_frame, text=f"{init_slas[i] * 100:.2f}%").grid(row=i+1, column=1, padx=10, pady=5)
+            
+            post_sla = sim_slas[i]
+            post_color = "green" if post_sla >= 0.8 else "red"
+            ctk.CTkLabel(self.sc_daily_frame, text=f"{post_sla * 100:.2f}%", text_color=post_color).grid(row=i+1, column=2, padx=10, pady=5)
+            
+        row_idx = len(tb_dates) + 1
+        ctk.CTkLabel(self.sc_daily_frame, text="Total Period", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=0, padx=10, pady=5)
+        ctk.CTkLabel(self.sc_daily_frame, text=f"{init_overall_sla * 100:.2f}%", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=1, padx=10, pady=5)
+        ctk.CTkLabel(self.sc_daily_frame, text=f"{sim_overall_sla * 100:.2f}%", font=ctk.CTkFont(weight="bold"), text_color="green" if sim_overall_sla >= 0.8 else "red").grid(row=row_idx, column=2, padx=10, pady=5)
+        
+        self.lbl_sc_progress.configure(text="Simulation completed.")
+
     def load_fct(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel Files", "*.xlsx *.xls")])
         if file_path:
@@ -347,6 +669,20 @@ class WFMApp(ctk.CTk):
                 if markets:
                     self.opt_nh_market.configure(values=markets)
                     self.opt_nh_market.set(markets[0])
+            
+            if hasattr(self, 'opt_sc_start'):
+                mondays = [d for d in dates if datetime.strptime(d, "%Y-%m-%d").weekday() == 0]
+                if not mondays: 
+                    mondays = dates
+                self.opt_sc_start.configure(values=mondays)
+                self.opt_sc_start.set(mondays[0])
+                self.on_sc_start_change(mondays[0])
+                
+            if hasattr(self, 'opt_sc_market') and hasattr(self, 'market_vars'):
+                markets = list(self.market_vars.keys())
+                if markets:
+                    self.opt_sc_market.configure(values=markets)
+                    self.opt_sc_market.set(markets[0])
 
     def on_nh_start_change(self, start_date_str):
         # Calculate exactly 6 days after start_date_str
@@ -357,6 +693,16 @@ class WFMApp(ctk.CTk):
             # If we want we can check if it's in dates, but we can also just set it visually
             self.opt_nh_end.configure(values=[end_str])
             self.opt_nh_end.set(end_str)
+        except Exception:
+            pass
+
+    def on_sc_start_change(self, start_date_str):
+        try:
+            st = datetime.strptime(start_date_str, "%Y-%m-%d")
+            end = st + timedelta(days=6)
+            end_str = end.strftime("%Y-%m-%d")
+            self.opt_sc_end.configure(values=[end_str])
+            self.opt_sc_end.set(end_str)
         except Exception:
             pass
 
