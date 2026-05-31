@@ -365,20 +365,33 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.sc_agent_frame, text="No agents found for this market.", text_color="gray").pack(pady=20)
             return
 
-        headers = ["Agent Name", "Modify Skill?", "New Start Time", "Days Off"]
+        headers = ["Agent Name", "Modify Skill?", "Weekday Start", "Sat Start", "Sun Start", "Days Off (Max 2)"]
         for col, text in enumerate(headers):
             ctk.CTkLabel(self.sc_agent_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=5, pady=5)
             
-        shift_starts = ["Unchanged"]
-        for h in range(6, 18):
-            shift_starts.append(f"{h:02d}:00")
-            shift_starts.append(f"{h:02d}:30")
-            
-        days_list = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        days_off_opts = ["Unchanged"]
-        for i in range(len(days_list)):
-            for j in range(i+1, len(days_list)):
-                days_off_opts.append(f"{days_list[i]}-{days_list[j]}")
+        mkt_vars = self.market_vars[target_mkt]
+        wd_o, wd_c = mkt_vars["wd_o"].get(), mkt_vars["wd_c"].get()
+        we_o, we_c = mkt_vars["we_o"].get(), mkt_vars["we_c"].get()
+
+        def get_valid_starts(open_str, close_str):
+            if open_str == "Closed" or close_str == "Closed": return ["Closed"]
+            o_h, o_m = map(int, open_str.split(':'))
+            c_h, c_m = map(int, close_str.split(':'))
+            o_mins = o_h * 60 + o_m
+            c_mins = c_h * 60 + c_m
+            max_start_mins = c_mins - 9 * 60
+            valid_starts = ["Unchanged"]
+            for h in range(0, 24):
+                for m in [0, 30]:
+                    mins = h * 60 + m
+                    if o_mins <= mins <= max_start_mins:
+                        valid_starts.append(f"{h:02d}:{m:02d}")
+            if len(valid_starts) == 1:
+                valid_starts.append("No Valid Shift")
+            return valid_starts
+
+        wd_starts = get_valid_starts(wd_o, wd_c)
+        we_starts = get_valid_starts(we_o, we_c)
                 
         skill_opts = ["Unchanged", "Phone & Chat", "Phone", "Chat"]
 
@@ -391,18 +404,41 @@ class WFMApp(ctk.CTk):
             opt_skill = ctk.CTkOptionMenu(self.sc_agent_frame, variable=skill_var, values=skill_opts, width=120)
             opt_skill.grid(row=i+1, column=1, padx=5, pady=5)
             
-            start_var = ctk.StringVar(value="Unchanged")
-            opt_start = ctk.CTkOptionMenu(self.sc_agent_frame, variable=start_var, values=shift_starts, width=100)
-            opt_start.grid(row=i+1, column=2, padx=5, pady=5)
+            start_wd_var = ctk.StringVar(value="Unchanged")
+            opt_start_wd = ctk.CTkOptionMenu(self.sc_agent_frame, variable=start_wd_var, values=wd_starts, width=100)
+            opt_start_wd.grid(row=i+1, column=2, padx=5, pady=5)
             
-            days_off_var = ctk.StringVar(value="Unchanged")
-            opt_days = ctk.CTkOptionMenu(self.sc_agent_frame, variable=days_off_var, values=days_off_opts, width=110)
-            opt_days.grid(row=i+1, column=3, padx=5, pady=5)
+            start_sa_var = ctk.StringVar(value="Unchanged")
+            opt_start_sa = ctk.CTkOptionMenu(self.sc_agent_frame, variable=start_sa_var, values=we_starts, width=100)
+            opt_start_sa.grid(row=i+1, column=3, padx=5, pady=5)
+            
+            start_su_var = ctk.StringVar(value="Unchanged")
+            opt_start_su = ctk.CTkOptionMenu(self.sc_agent_frame, variable=start_su_var, values=we_starts, width=100)
+            opt_start_su.grid(row=i+1, column=4, padx=5, pady=5)
+            
+            days_frame = ctk.CTkFrame(self.sc_agent_frame, fg_color="transparent")
+            days_frame.grid(row=i+1, column=5, padx=5, pady=5)
+            day_vars = []
+            
+            def check_limit(vars_list, current):
+                if sum(v.get() for v in vars_list) > 2:
+                    current.set(0)
+                    messagebox.showwarning("Warning", "Select exactly 2 days off.")
+            
+            days_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            for d_idx, d_name in enumerate(days_labels):
+                v = ctk.IntVar(value=0)
+                cmd = lambda current=v, vl=day_vars: check_limit(vl, current)
+                day_vars.append(v)
+                cb = ctk.CTkCheckBox(days_frame, text=d_name, variable=v, command=cmd, width=40)
+                cb.pack(side="left", padx=2)
             
             self.sc_agent_vars[agent] = {
                 "skill": skill_var,
-                "start": start_var,
-                "days_off": days_off_var
+                "start_wd": start_wd_var,
+                "start_sat": start_sa_var,
+                "start_sun": start_su_var,
+                "days_off": day_vars
             }
     def run_sc_thread(self):
         self.lbl_sc_progress.configure(text="Starting SLA Simulation...")
@@ -458,10 +494,12 @@ class WFMApp(ctk.CTk):
         modified_agents = []
         for agent, vars in self.sc_agent_vars.items():
             s = vars["skill"].get()
-            st = vars["start"].get()
-            do = vars["days_off"].get()
-            if s != "Unchanged" or st != "Unchanged" or do != "Unchanged":
-                modified_agents.append((agent, s, st, do))
+            st_wd = vars["start_wd"].get()
+            st_sa = vars["start_sat"].get()
+            st_su = vars["start_sun"].get()
+            do_list = [i for i, v in enumerate(vars["days_off"]) if v.get() == 1]
+            if s != "Unchanged" or st_wd != "Unchanged" or st_sa != "Unchanged" or st_su != "Unchanged" or len(do_list) > 0:
+                modified_agents.append((agent, s, st_wd, st_sa, st_su, do_list))
                 
         emp_col = self.emp_col
         mod_agent_names = [x[0] for x in modified_agents]
@@ -469,21 +507,14 @@ class WFMApp(ctk.CTk):
         # Remove modified agents entirely from current copy
         df_sch_sim = df_sch_current[~df_sch_current[emp_col].isin(mod_agent_names)].copy()
         
-        days_off_map = {}
-        days_list = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        for i in range(len(days_list)):
-            for j in range(i+1, len(days_list)):
-                days_off_map[f"{days_list[i]}-{days_list[j]}"] = (i, j)
-        
         new_rows = []
         # Fallback values from original schedule
-        for agent, skill_opt, start_opt, do_opt in modified_agents:
+        for agent, skill_opt, st_wd, st_sa, st_su, do_list in modified_agents:
             agent_original = df_sch_current[df_sch_current[emp_col] == agent]
             
             # Find an original start time & skill if unmodified
             fallback_st = None
             fallback_skill = "Phone & Chat"
-            fallback_off_pair = None
             orig_off_days = []
             
             for d_str in tb_dates:
@@ -509,27 +540,10 @@ class WFMApp(ctk.CTk):
                 else:
                     orig_off_days.append(wd)
                     
-            if len(orig_off_days) >= 2:
-                for opt, pair in days_off_map.items():
-                    if pair[0] in orig_off_days and pair[1] in orig_off_days:
-                        fallback_off_pair = pair
-                        break
-            
-            # Final choices
             final_skill = skill_opt if skill_opt != "Unchanged" else fallback_skill
-            final_start = start_opt if start_opt != "Unchanged" else (fallback_st if fallback_st else "08:00")
-            final_off_pair = days_off_map.get(do_opt, fallback_off_pair if fallback_off_pair else (5, 6))
+            final_off_pair = do_list if len(do_list) == 2 else (orig_off_days if len(orig_off_days) >= 2 else [5, 6])
             
             # Generate 7 days for this agent
-            st_dt = datetime.strptime(final_start, "%H:%M")
-            end_dt = st_dt + timedelta(hours=9)
-            b1_s = st_dt + timedelta(hours=1.5)
-            b1_e = b1_s + timedelta(minutes=15)
-            l_s = st_dt + timedelta(hours=3.5)
-            l_e = l_s + timedelta(hours=1)
-            b2_s = st_dt + timedelta(hours=7.5)
-            b2_e = b2_s + timedelta(minutes=15)
-            
             for d_str in tb_dates:
                 dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
                 base_date_str = dt_obj.strftime("%m/%d/%Y")
@@ -538,6 +552,25 @@ class WFMApp(ctk.CTk):
                 if wd in final_off_pair:
                     continue
                     
+                if wd < 5:
+                    day_start_opt = st_wd
+                elif wd == 5:
+                    day_start_opt = st_sa
+                else:
+                    day_start_opt = st_su
+                    
+                final_start = day_start_opt if day_start_opt != "Unchanged" else (fallback_st if fallback_st else "08:00")
+                if final_start in ["Closed", "No Valid Shift"]: continue
+                
+                st_dt = datetime.strptime(final_start, "%H:%M")
+                end_dt = st_dt + timedelta(hours=9)
+                b1_s = st_dt + timedelta(hours=1.5)
+                b1_e = b1_s + timedelta(minutes=15)
+                l_s = st_dt + timedelta(hours=3.5)
+                l_e = l_s + timedelta(hours=1)
+                b2_s = st_dt + timedelta(hours=7.5)
+                b2_e = b2_s + timedelta(minutes=15)
+                
                 start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
                 end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
                 shift_assign_str = f"{start_str} - {end_str} {final_skill}"
