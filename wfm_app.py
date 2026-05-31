@@ -80,10 +80,12 @@ class WFMApp(ctk.CTk):
         self.tab_dashboard = self.tabview.add("Dashboard")
         self.tab_market = self.tabview.add("Market Config")
         self.tab_tb = self.tabview.add("Team Building Optimizer")
+        self.tab_nh = self.tabview.add("New Hire Recommender")
 
         self.setup_dashboard_tab()
         self.setup_market_config_tab()
         self.setup_tb_optimizer_tab()
+        self.setup_nh_tab()
 
     def setup_dashboard_tab(self):
         self.tab_dashboard.grid_columnconfigure(0, weight=3)
@@ -218,6 +220,54 @@ class WFMApp(ctk.CTk):
         lbl_empty = ctk.CTkLabel(self.tb_table_frame, text="Upload schedule & run optimizer.", text_color="gray")
         lbl_empty.pack(pady=20)
             
+    def setup_nh_tab(self):
+        self.tab_nh.grid_columnconfigure(0, weight=1)
+        self.tab_nh.grid_columnconfigure(1, weight=3)
+        self.tab_nh.grid_rowconfigure(1, weight=1)
+
+        # Controls Frame
+        controls_frame = ctk.CTkFrame(self.tab_nh, width=300)
+        controls_frame.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=10, pady=10)
+        controls_frame.grid_propagate(False)
+
+        ctk.CTkLabel(controls_frame, text="New Hire Config", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=10)
+
+        ctk.CTkLabel(controls_frame, text="Target Market:").pack(anchor="w", padx=10)
+        self.opt_nh_market = ctk.CTkOptionMenu(controls_frame, values=["None"])
+        self.opt_nh_market.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(controls_frame, text="Number of New Hires:").pack(anchor="w", padx=10, pady=(10, 0))
+        self.entry_nh_count = ctk.CTkEntry(controls_frame)
+        self.entry_nh_count.insert(0, "5")
+        self.entry_nh_count.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(controls_frame, text="NH Date Range To Analyze (7 Days):").pack(anchor="w", padx=10, pady=(10, 0))
+        self.opt_nh_start = ctk.CTkOptionMenu(controls_frame, values=["-"], command=self.on_nh_start_change)
+        self.opt_nh_start.pack(fill="x", padx=10, pady=5)
+        self.opt_nh_end = ctk.CTkOptionMenu(controls_frame, values=["-"], state="disabled")
+        self.opt_nh_end.pack(fill="x", padx=10, pady=5)
+
+        self.btn_run_nh = ctk.CTkButton(controls_frame, text="Run New Hire Recommender", command=lambda: threading.Thread(target=self.run_nh_thread).start())
+        self.btn_run_nh.pack(fill="x", padx=10, pady=20)
+        
+        self.lbl_nh_progress = ctk.CTkLabel(controls_frame, text="", text_color="gray")
+        self.lbl_nh_progress.pack(pady=5)
+
+        # Output Table Frame
+        self.nh_output_frame = ctk.CTkFrame(self.tab_nh)
+        self.nh_output_frame.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=10, pady=10)
+
+        ctk.CTkLabel(self.nh_output_frame, text="Recommended New Hire Schedules", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=10)
+        
+        self.lbl_nh_sla = ctk.CTkLabel(self.nh_output_frame, text="", font=ctk.CTkFont(size=14))
+        self.lbl_nh_sla.pack(pady=5)
+
+        self.nh_table_frame = ctk.CTkScrollableFrame(self.nh_output_frame, fg_color="transparent")
+        self.nh_table_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        
+        lbl_empty_nh = ctk.CTkLabel(self.nh_table_frame, text="Provide parameters & click Run.", text_color="gray")
+        lbl_empty_nh.pack(pady=20)
+
     def load_fct(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel Files", "*.xlsx *.xls")])
         if file_path:
@@ -266,6 +316,32 @@ class WFMApp(ctk.CTk):
                 self.opt_tb_start.set(dates[0])
                 self.opt_tb_end.configure(values=dates)
                 self.opt_tb_end.set(dates[min(len(dates)-1, 6)])
+            
+            if hasattr(self, 'opt_nh_start'):
+                mondays = [d for d in dates if datetime.strptime(d, "%Y-%m-%d").weekday() == 0]
+                if not mondays: 
+                    mondays = dates # Fallback to all dates if no Mondays found in data
+                self.opt_nh_start.configure(values=mondays)
+                self.opt_nh_start.set(mondays[0])
+                self.on_nh_start_change(mondays[0])
+        
+            if hasattr(self, 'opt_nh_market') and hasattr(self, 'market_vars'):
+                markets = list(self.market_vars.keys())
+                if markets:
+                    self.opt_nh_market.configure(values=markets)
+                    self.opt_nh_market.set(markets[0])
+
+    def on_nh_start_change(self, start_date_str):
+        # Calculate exactly 6 days after start_date_str
+        try:
+            st = datetime.strptime(start_date_str, "%Y-%m-%d")
+            end = st + timedelta(days=6)
+            end_str = end.strftime("%Y-%m-%d")
+            # If we want we can check if it's in dates, but we can also just set it visually
+            self.opt_nh_end.configure(values=[end_str])
+            self.opt_nh_end.set(end_str)
+        except Exception:
+            pass
 
     def populate_tb_dropdowns(self):
         if not hasattr(self, 'df_sch_raw') or self.df_sch_raw.empty:
@@ -600,6 +676,237 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.tb_table_frame, text=res["Backfills"]).grid(row=row+1, column=4, padx=10, pady=5)
             
         self.lbl_progress.configure(text=f"Optimization completed ({mode.upper()}).")
+
+    def run_nh_thread(self):
+        self.lbl_nh_progress.configure(text="Starting New Hire Recommender...")
+        try:
+            num_hires = int(self.entry_nh_count.get())
+        except ValueError:
+            messagebox.showwarning("Warning", "Please enter a valid integer for number of new hires.")
+            self.lbl_nh_progress.configure(text="")
+            return
+
+        target_mkt = self.opt_nh_market.get()
+        if target_mkt == "None":
+            messagebox.showwarning("Warning", "Please select a target market.")
+            self.lbl_nh_progress.configure(text="")
+            return
+
+        start_nh = self.opt_nh_start.get()
+        end_nh = self.opt_nh_end.get()
+        if start_nh == "-" or end_nh == "-":
+            messagebox.showwarning("Warning", "Please select a valid NH date range.")
+            self.lbl_nh_progress.configure(text="")
+            return
+
+        fct = self.fct_path.get()
+        if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
+            messagebox.showwarning("Warning", "Please load schedule and forecast files first.")
+            self.lbl_nh_progress.configure(text="")
+            return
+
+        market_hours = {}
+        for mkt, vars in self.market_vars.items():
+            market_hours[mkt] = {
+                "weekday": (vars["wd_o"].get(), vars["wd_c"].get()),
+                "weekend": (vars["we_o"].get(), vars["we_c"].get())
+            }
+            
+        df_forecast = self.parse_fct(fct)
+        df_sch_current = self.df_sch_raw.copy()
+        
+        target_markets = [target_mkt]
+        nh_results = []
+        
+        tb_dates = []
+        start_dt = datetime.strptime(start_nh, "%Y-%m-%d")
+        curr = start_dt
+        for _ in range(7):
+            tb_dates.append(curr.strftime("%Y-%m-%d"))
+            curr += timedelta(days=1)
+            
+        # Initial baseline
+        init_slas = []
+        init_vols = []
+        for d_str in tb_dates:
+            df_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+            if not df_merged.empty:
+                init_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                init_vols.append(df_merged['Volume'].sum())
+                
+        if sum(init_vols) > 0:
+            init_overall_sla = np.average(init_slas, weights=init_vols)
+        else:
+            init_overall_sla = np.mean(init_slas) if init_slas else 0
+            
+        original_overall_sla = init_overall_sla
+            
+        shift_starts = []
+        for h in range(6, 18):
+            shift_starts.append(f"{h:02d}:00")
+            shift_starts.append(f"{h:02d}:30")
+            
+        off_pairs = [(0,1), (1,2), (2,3), (3,4), (4,5), (5,6), (6,0)] # 0 is Monday
+        
+        for nh_idx in range(num_hires):
+            self.lbl_nh_progress.configure(text=f"Evaluating NH {nh_idx + 1} / {num_hires}...")
+            best_lift = -float('inf')
+            best_dummy_rows = None
+            best_desc = None
+            best_overall_sla = init_overall_sla
+            
+            for st_time in shift_starts:
+                st_dt = datetime.strptime(st_time, "%H:%M")
+                open_str_wk, close_str_wk = market_hours[target_mkt]["weekday"]
+                open_str_we, close_str_we = market_hours[target_mkt]["weekend"]
+                
+                def parse_mnts(t_str):
+                    parts = t_str.split(':')
+                    return int(parts[0]) * 60 + int(parts[1])
+                    
+                st_mins = st_dt.hour * 60 + st_dt.minute
+                end_mins = st_mins + 9 * 60
+                
+                o_wk, c_wk = parse_mnts(open_str_wk), parse_mnts(close_str_wk)
+                if c_wk <= o_wk: c_wk += 24*60
+                o_we, c_we = parse_mnts(open_str_we), parse_mnts(close_str_we)
+                if c_we <= o_we: c_we += 24*60
+                
+                end_dt = st_dt + timedelta(hours=9)
+                b1_s = st_dt + timedelta(hours=1.5)
+                b1_e = b1_s + timedelta(minutes=15)
+                l_s = st_dt + timedelta(hours=3.5)
+                l_e = l_s + timedelta(hours=1)
+                b2_s = st_dt + timedelta(hours=7.5)
+                b2_e = b2_s + timedelta(minutes=15)
+                
+                for off_pair in off_pairs:
+                    dummy_rows_for_nh = []
+                    desc_off_days = []
+                    valid_shift = True
+                    
+                    for d_str in tb_dates:
+                        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                        wd = dt_obj.weekday()
+                        
+                        if wd in off_pair:
+                            if desc_off_days.count(dt_obj.strftime("%A")) == 0:
+                                desc_off_days.append(dt_obj.strftime("%A"))
+                            continue
+                            
+                        # Validate shift against this specific working day
+                        if wd >= 5: # Weekend
+                            if st_mins < o_we or end_mins > c_we:
+                                valid_shift = False
+                                break
+                        else: # Weekday
+                            if st_mins < o_wk or end_mins > c_wk:
+                                valid_shift = False
+                                break
+                                
+                    if not valid_shift: continue
+                    
+                    for d_str in tb_dates:
+                        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                        base_date_str = dt_obj.strftime("%m/%d/%Y")
+                        wd = dt_obj.weekday()
+                        
+                        if wd in off_pair:
+                            continue
+                            
+                        start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                        end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                        shift_assign_str = f"{start_str} - {end_str} Phone & Chat"
+                        events_str = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')} ; Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')} ; Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
+                        
+                        dummy_rows_for_nh.append({
+                            "Date": base_date_str,
+                            "Scheduling Period": target_mkt,
+                            "Shift Assignment": shift_assign_str,
+                            "Shift Events": events_str,
+                            self.emp_col: f"NewHire_{nh_idx+1}"
+                        })
+                        
+                    if not dummy_rows_for_nh: continue
+                    
+                    df_test = pd.concat([df_sch_current, pd.DataFrame(dummy_rows_for_nh)], ignore_index=True)
+                    
+                    test_slas = []
+                    test_vols = []
+                    for d_str in tb_dates:
+                        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
+                        if dt_obj.weekday() in off_pair:
+                            # Use initial SLA for off days to save calculation time
+                            idx = tb_dates.index(d_str)
+                            test_slas.append(init_slas[idx])
+                            test_vols.append(init_vols[idx])
+                        else:
+                            df_merged = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, d_str, d_str)
+                            if not df_merged.empty:
+                                test_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                                test_vols.append(df_merged['Volume'].sum())
+                                
+                    if sum(test_vols) > 0:
+                        test_overall_sla = np.average(test_slas, weights=test_vols)
+                    else:
+                        test_overall_sla = np.mean(test_slas) if test_slas else 0
+                        
+                    lift = test_overall_sla - init_overall_sla
+                    
+                    if lift > best_lift:
+                        best_lift = lift
+                        best_dummy_rows = dummy_rows_for_nh
+                        best_overall_sla = test_overall_sla
+                        best_desc = {
+                            "Shift": f"{st_time}-{end_dt.strftime('%H:%M')}",
+                            "Days Off": ", ".join(desc_off_days),
+                            "Skill": "Phone & Chat"
+                        }
+                        
+            if best_desc:
+                df_sch_current = pd.concat([df_sch_current, pd.DataFrame(best_dummy_rows)], ignore_index=True)
+                init_overall_sla = best_overall_sla
+                
+                # Recalculate daily init array to be accurate for next NH
+                init_slas = []
+                for d_str in tb_dates:
+                    df_merged = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, d_str, d_str)
+                    if not df_merged.empty:
+                        init_slas.append(np.average(df_merged['SLA'], weights=df_merged['Volume']) if df_merged['Volume'].sum() > 0 else df_merged['SLA'].mean())
+                    else:
+                        init_slas.append(0.0)
+                        
+                nh_results.append({
+                    "NH": f"NH {nh_idx+1}",
+                    "Skill": best_desc["Skill"],
+                    "Shift": best_desc["Shift"],
+                    "Days Off": best_desc["Days Off"],
+                    "Lift": best_lift,
+                    "New SLA": best_overall_sla
+                })
+                
+        # Update UI
+        for widget in self.nh_table_frame.winfo_children():
+            widget.destroy()
+            
+        if not nh_results:
+            ctk.CTkLabel(self.nh_table_frame, text="No new hires required to hit targets or no valid shifts found.", text_color="gray").pack(pady=20)
+            self.lbl_nh_progress.configure(text="Optimization completed.")
+            return
+
+        headers = ["New Hire", "Recommended Skill", "Shift Time (9h)", "Recommended Days Off"]
+        for col, text in enumerate(headers):
+            ctk.CTkLabel(self.nh_table_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+
+        for row, res in enumerate(nh_results):
+            ctk.CTkLabel(self.nh_table_frame, text=res["NH"]).grid(row=row+1, column=0, padx=10, pady=5)
+            ctk.CTkLabel(self.nh_table_frame, text=res["Skill"]).grid(row=row+1, column=1, padx=10, pady=5)
+            ctk.CTkLabel(self.nh_table_frame, text=res["Shift"]).grid(row=row+1, column=2, padx=10, pady=5)
+            ctk.CTkLabel(self.nh_table_frame, text=res["Days Off"]).grid(row=row+1, column=3, padx=10, pady=5)
+        
+        final_sla = nh_results[-1]["New SLA"]
+        self.lbl_nh_sla.configure(text=f"Aggregate Weekly SLA: {original_overall_sla * 100:.2f}% (Before) ➔ {final_sla * 100:.2f}% (After)")
+        self.lbl_nh_progress.configure(text="Optimization completed.")
 
     # ---------------- MATHEMATICS ---------------- #
     def erlang_c_sla(self, agents, volume, aht, target_time, interval_sec=900):
