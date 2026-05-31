@@ -2617,13 +2617,14 @@ class WFMApp(ctk.CTk):
                 # Check top 5 surplus points and bottom 5 deficit points
                 daily_vars = []
                 for _, row in best_res_df.iterrows():
+                    d_str = row['Interval'].strftime("%Y-%m-%d")
                     daily_vars.append({
-                        "date_idx": tb_dates.index(row['Date']),
+                        "date_idx": tb_dates.index(d_str) if d_str in tb_dates else -1,
                         "time": row['Interval'].strftime("%H:%M"),
                         "var": row['Head_Variance']
                     })
                     
-                sorted_vars = sorted(daily_vars, key=lambda x: x["var"])
+                sorted_vars = sorted([x for x in daily_vars if x["date_idx"] != -1], key=lambda x: x["var"])
                 deficits = [x for x in sorted_vars if x["var"] < 0][:15] # Top 15 deficit intervals
                 surpluses = [x for x in sorted_vars if x["var"] > 0][-15:] # Top 15 surplus intervals
                 surpluses.reverse()
@@ -2783,7 +2784,8 @@ class WFMApp(ctk.CTk):
             ctk.CTkLabel(self.opt_sla_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
             
         def get_daily_sla(df, date_str):
-            day_df = df[df['Date'] == date_str]
+            if df.empty: return 0.0
+            day_df = df[df['Interval'].dt.strftime('%Y-%m-%d') == date_str]
             if day_df.empty or day_df['Volume'].sum() == 0: return 0.0
             return np.average(day_df['SLA'], weights=day_df['Volume'])
             
