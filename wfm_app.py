@@ -667,12 +667,15 @@ class WFMApp(ctk.CTk):
         self.btn_to_load_agents.pack(fill="x", pady=5)
         
         ctk.CTkLabel(self.to_micro_frame, text="Select Agent:").pack(anchor="w")
-        self.opt_to_agent = ctk.CTkOptionMenu(self.to_micro_frame, values=["None"])
+        self.opt_to_agent = ctk.CTkOptionMenu(self.to_micro_frame, values=["None"], command=self.generate_micro_grid)
         self.opt_to_agent.pack(fill="x", pady=5)
         
-        ctk.CTkLabel(self.to_micro_frame, text="Time Off Type:").pack(anchor="w", pady=(5,0))
-        self.opt_to_type = ctk.CTkOptionMenu(self.to_micro_frame, values=["Full Day", "1st Half", "2nd Half"])
-        self.opt_to_type.pack(fill="x", pady=5)
+        self.btn_gen_micro_grid = ctk.CTkButton(self.to_micro_frame, text="Refresh Grid", command=self.generate_micro_grid)
+        self.btn_gen_micro_grid.pack(fill="x", pady=5)
+        
+        self.micro_grid_frame = ctk.CTkScrollableFrame(self.to_micro_frame, height=150)
+        self.micro_grid_frame.pack(fill="x", pady=5)
+        self.micro_grid_vars = {}
         
         self.btn_to_run = ctk.CTkButton(controls_frame, text="Run Simulation", command=lambda: threading.Thread(target=self.run_to_thread).start(), fg_color="green", hover_color="darkgreen")
         self.btn_to_run.pack(fill="x", padx=10, pady=(20, 5))
@@ -697,6 +700,8 @@ class WFMApp(ctk.CTk):
             idx = self.to_dates.index(val) if val in self.to_dates else 0
             self.opt_to_end.configure(values=self.to_dates[idx:])
             self.opt_to_end.set(self.to_dates[-1])
+        if hasattr(self, 'generate_micro_grid'):
+            self.generate_micro_grid()
 
     def load_to_agents(self):
         if not hasattr(self, 'df_sch_raw') or self.df_sch_raw.empty:
@@ -714,6 +719,34 @@ class WFMApp(ctk.CTk):
         else:
             self.opt_to_agent.configure(values=["None"])
             self.opt_to_agent.set("None")
+            
+        self.generate_micro_grid()
+
+    def generate_micro_grid(self, *args):
+        for widget in self.micro_grid_frame.winfo_children():
+            widget.destroy()
+        self.micro_grid_vars.clear()
+        
+        start_date = self.opt_to_start.get()
+        end_date = self.opt_to_end.get()
+        if start_date == "-" or end_date == "-": return
+        
+        try:
+            d1 = datetime.strptime(start_date, "%Y-%m-%d")
+            d2 = datetime.strptime(end_date, "%Y-%m-%d")
+            curr = d1
+            row_idx = 0
+            while curr <= d2:
+                d_str = curr.strftime("%Y-%m-%d")
+                ctk.CTkLabel(self.micro_grid_frame, text=d_str).grid(row=row_idx, column=0, padx=5, pady=2, sticky="w")
+                var = ctk.StringVar(value="Working (No Time Off)")
+                opt = ctk.CTkOptionMenu(self.micro_grid_frame, values=["Working (No Time Off)", "Full Day", "1st Half", "2nd Half"], variable=var, width=120)
+                opt.grid(row=row_idx, column=1, padx=5, pady=2, sticky="w")
+                self.micro_grid_vars[d_str] = var
+                curr += timedelta(days=1)
+                row_idx += 1
+        except Exception as e:
+            pass
 
     def run_to_thread(self):
         mode = self.to_mode_var.get()
@@ -788,33 +821,30 @@ class WFMApp(ctk.CTk):
                 shift_profiles.add((st_str, skill))
                 
             for st_str, skill in shift_profiles:
-                st_dt = datetime.strptime(st_str, "%H:%M")
+                matching_agents = df_mkt[df_mkt['Shift Assignment'].astype(str).str.contains(st_str) & df_mkt['Shift Assignment'].astype(str).str.contains(skill.replace("&", ".*"))]
+                max_agents = len(matching_agents)
+                if max_agents == 0: continue
                 
-                active_intervals = []
-                curr_dt = st_dt
-                for i in range(36):
-                    if i != 6 and not (14 <= i <= 17) and i != 30:
-                        active_intervals.append(curr_dt.strftime("%H:%M"))
-                    curr_dt += timedelta(minutes=15)
-                    
-                min_var = float('inf')
-                for t in active_intervals:
-                    min_var = min(min_var, variance_map.get(t, 0))
-                    
-                allowable = math.floor(min_var)
-                if allowable > 0:
+                allowable = 0
+                after_sla = init_sla
+                
+                for attempt in range(1, max_agents + 1):
                     test_sch = df_sch_current.copy()
-                    matching_agents = df_mkt[df_mkt['Shift Assignment'].astype(str).str.contains(st_str) & df_mkt['Shift Assignment'].astype(str).str.contains(skill.replace("&", ".*"))]
-                    if len(matching_agents) >= allowable:
-                        agents_to_remove = matching_agents.head(allowable)[self.emp_col].tolist()
-                        test_sch = test_sch[~((test_sch['Date'] == base_date_str) & (test_sch[self.emp_col].isin(agents_to_remove)))]
+                    agents_to_remove = matching_agents.head(attempt)[self.emp_col].tolist()
+                    test_sch = test_sch[~((test_sch['Date'] == base_date_str) & (test_sch[self.emp_col].isin(agents_to_remove)))]
                     
                     res_merged = self.core_math_engine(df_forecast, test_sch, target_markets, market_hours, d_str, d_str)
                     if not res_merged.empty:
-                        after_sla = np.average(res_merged['SLA'], weights=res_merged['Volume']) if res_merged['Volume'].sum() > 0 else res_merged['SLA'].mean()
+                        sim_sla = np.average(res_merged['SLA'], weights=res_merged['Volume']) if res_merged['Volume'].sum() > 0 else res_merged['SLA'].mean()
+                        if sim_sla >= 0.8:
+                            allowable = attempt
+                            after_sla = sim_sla
+                        else:
+                            break
                     else:
-                        after_sla = 0.0
-                    
+                        break
+                        
+                if allowable > 0:
                     results.append({
                         "Date": d_str,
                         "Shift Start Time": st_str,
@@ -851,7 +881,6 @@ class WFMApp(ctk.CTk):
         end_date = self.opt_to_end.get()
         fct = self.fct_path.get()
         agent = self.opt_to_agent.get()
-        to_type = self.opt_to_type.get()
         
         if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
             self.lbl_to_progress.configure(text="Error: Schedule not loaded")
@@ -889,20 +918,28 @@ class WFMApp(ctk.CTk):
             dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
             base_date_str = dt_obj.strftime("%m/%d/%Y")
             
+            to_type = self.micro_grid_vars[d_str].get() if d_str in getattr(self, 'micro_grid_vars', {}) else "Working (No Time Off)"
+            if to_type == "Working (No Time Off)": continue
+            
             agent_day = df_sch_sim[(df_sch_sim['Date'] == base_date_str) & (df_sch_sim[emp_col] == agent)]
             if agent_day.empty: continue
             
             shift_ass = str(agent_day.iloc[0].get('Shift Assignment', ''))
             if "Off" in shift_ass or "Time" in shift_ass: continue
             
-            m = re.search(r'(\d{2}:\d{2}\s*[AP]M)\s*-\s*(\d{2}:\d{2}\s*[AP]M)(.*)', shift_ass)
-            if not m: continue
+            times = re.findall(r'\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [AP]M', shift_ass)
+            if len(times) != 2: continue
             
             try:
-                st_dt = datetime.strptime(m.group(1), "%I:%M %p")
-                end_dt = datetime.strptime(m.group(2), "%I:%M %p")
-                skill = m.group(3).strip()
+                st_dt = datetime.strptime(times[0], '%m/%d/%Y %I:%M %p')
+                end_dt = datetime.strptime(times[1], '%m/%d/%Y %I:%M %p')
             except: continue
+            
+            skill_lower = shift_ass.lower()
+            skill = "Phone & Chat"
+            if "phone" in skill_lower and "chat" not in skill_lower: skill = "Phone"
+            elif "chat" in skill_lower and "phone" not in skill_lower: skill = "Chat"
+            elif "email" in skill_lower: skill = "Email"
             
             if to_type == "Full Day":
                 df_sch_sim = df_sch_sim[~((df_sch_sim['Date'] == base_date_str) & (df_sch_sim[emp_col] == agent))]
@@ -916,7 +953,7 @@ class WFMApp(ctk.CTk):
                 new_shift = f"{start_str} - {end_str} {skill}"
                 new_events = f"Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}"
                 
-                idx = df_sch_sim.index[(df_sch_sim['Date'] == base_date_str) & (df_sch_sim[emp_col] == agent)].tolist()[0]
+                idx = df_sch_sim.index[(df_sch_sim['Date'] == base_date_str) & (df_sch_sim[emp_col] == agent)][0]
                 df_sch_sim.at[idx, 'Shift Assignment'] = new_shift
                 df_sch_sim.at[idx, 'Shift Events'] = new_events
             elif to_type == "2nd Half":
@@ -929,7 +966,7 @@ class WFMApp(ctk.CTk):
                 new_shift = f"{start_str} - {end_str} {skill}"
                 new_events = f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')}"
                 
-                idx = df_sch_sim.index[(df_sch_sim['Date'] == base_date_str) & (df_sch_sim[emp_col] == agent)].tolist()[0]
+                idx = df_sch_sim.index[(df_sch_sim['Date'] == base_date_str) & (df_sch_sim[emp_col] == agent)][0]
                 df_sch_sim.at[idx, 'Shift Assignment'] = new_shift
                 df_sch_sim.at[idx, 'Shift Events'] = new_events
 
