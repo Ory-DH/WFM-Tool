@@ -2385,8 +2385,11 @@ class WFMApp(ctk.CTk):
         self.opt_opt_end = ctk.CTkEntry(controls_frame, state="disabled")
         self.opt_opt_end.pack(fill="x", padx=10, pady=5)
 
-        self.btn_opt_run = ctk.CTkButton(controls_frame, text="Run Optimization Engine", command=lambda: threading.Thread(target=self.run_opt_thread).start(), fg_color="green", hover_color="darkgreen")
-        self.btn_opt_run.pack(fill="x", padx=10, pady=(20, 5))
+        self.btn_opt_run_fast = ctk.CTkButton(controls_frame, text="Fast Optimization", command=lambda: threading.Thread(target=self.run_opt_thread, kwargs={'mode': 'fast'}).start(), fg_color="blue", hover_color="darkblue")
+        self.btn_opt_run_fast.pack(fill="x", padx=10, pady=(10, 5))
+
+        self.btn_opt_run_deep = ctk.CTkButton(controls_frame, text="Deep Optimization", command=lambda: threading.Thread(target=self.run_opt_thread, kwargs={'mode': 'deep'}).start(), fg_color="green", hover_color="darkgreen")
+        self.btn_opt_run_deep.pack(fill="x", padx=10, pady=(5, 20))
 
         self.lbl_opt_progress = ctk.CTkLabel(controls_frame, text="", text_color="gray")
         self.lbl_opt_progress.pack(pady=5)
@@ -2421,9 +2424,10 @@ class WFMApp(ctk.CTk):
 
 
 
-    def run_opt_thread(self):
-        self.lbl_opt_progress.configure(text="Running Automated Shift Optimization...")
-        self.btn_opt_run.configure(state="disabled")
+    def run_opt_thread(self, mode="deep"):
+        self.lbl_opt_progress.configure(text=f"Running Automated Shift Optimization ({mode.title()} Mode)...")
+        if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="disabled")
+        if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="disabled")
         try:
             target_mkt = self.opt_opt_market.get()
             start_date = self.opt_opt_start.get()
@@ -2432,7 +2436,8 @@ class WFMApp(ctk.CTk):
             
             if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
                 self.lbl_opt_progress.configure(text="Error: Schedule not loaded")
-                self.btn_opt_run.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
                 return
                 
             market_hours = {}
@@ -2452,7 +2457,8 @@ class WFMApp(ctk.CTk):
                 d2 = datetime.strptime(end_date, "%Y-%m-%d")
             except:
                 self.lbl_opt_progress.configure(text="Error: Invalid date range")
-                self.btn_opt_run.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
                 return
                 
             curr = d1
@@ -2585,7 +2591,8 @@ class WFMApp(ctk.CTk):
             res_base_df = self.core_math_engine(df_forecast, base_df, target_markets, market_hours, tb_dates[0], tb_dates[-1])
             if res_base_df.empty:
                 self.lbl_opt_progress.configure(text="No baseline data.")
-                self.btn_opt_run.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
                 return
                 
             def get_overall_sla(res_df):
@@ -2608,13 +2615,10 @@ class WFMApp(ctk.CTk):
             for iteration in range(MAX_MOVES):
                 self.lbl_opt_progress.configure(text=f"Optimization Iteration {iteration+1} (Current SLA: {best_sla*100:.2f}%)")
                 
-                # Analyze intervals to find max surplus and max deficit days
-                # Aggregate by day
                 best_move = None
                 best_move_sla = best_sla
                 best_test_schedules = None
                 
-                # Check top 5 surplus points and bottom 5 deficit points
                 daily_vars = []
                 for _, row in best_res_df.iterrows():
                     d_str = row['Interval'].strftime("%Y-%m-%d")
@@ -2625,112 +2629,215 @@ class WFMApp(ctk.CTk):
                     })
                     
                 sorted_vars = sorted([x for x in daily_vars if x["date_idx"] != -1], key=lambda x: x["var"])
-                deficits = [x for x in sorted_vars if x["var"] < 0][:15] # Top 15 deficit intervals
-                surpluses = [x for x in sorted_vars if x["var"] > 0][-15:] # Top 15 surplus intervals
+                deficits = [x for x in sorted_vars if x["var"] < 0][:30]
+                surpluses = [x for x in sorted_vars if x["var"] > 0][-30:]
                 surpluses.reverse()
                 
-                # To reduce brute force space:
-                # Find an agent working in a surplus interval, and shift them to start earlier/later 
-                # to catch the deficit interval on the same day OR swap their day off.
-                
-                tested_agents = set()
-                found_improvement = False
-                
-                for surp in surpluses:
-                    s_day = surp["date_idx"]
-                    s_time = surp["time"]
-                    s_time_mins = int(s_time.split(":")[0])*60 + int(s_time.split(":")[1])
-                    if found_improvement: break
+                if mode == "fast":
+                    best_score = -9999
+                    best_candidate = None
                     
-                    for def_int in deficits:
-                        d_day = def_int["date_idx"]
-                        d_time = def_int["time"]
+                    def get_active_ints(start_time):
+                        st_dt = datetime.strptime(start_time, "%H:%M")
+                        b1_s = st_dt + timedelta(hours=1.5)
+                        b1_e = b1_s + timedelta(minutes=15)
+                        l_s = st_dt + timedelta(hours=3.5)
+                        l_e = l_s + timedelta(hours=1)
+                        b2_s = st_dt + timedelta(hours=7.5)
+                        b2_e = b2_s + timedelta(minutes=15)
                         
-                        if s_day == d_day:
-                            # Try to shift start time
-                            for agent in agents:
-                                if agent in tested_agents: continue
-                                sch = best_schedules[agent]
-                                if isinstance(sch[s_day], dict):
-                                    a_start = sch[s_day]["start"]
-                                    a_start_mins = int(a_start.split(":")[0])*60 + int(a_start.split(":")[1])
-                                    
-                                    # If agent is working during surplus (start <= s_time < start + 9h)
-                                    if a_start_mins <= s_time_mins <= a_start_mins + 9*60:
-                                        # Try changing their start time to cover deficit
-                                        valid_starts = wd_starts if datetime.strptime(tb_dates[s_day], "%Y-%m-%d").weekday() < 5 else we_starts
-                                        
-                                        for test_start in valid_starts:
-                                            if test_start == a_start: continue
-                                            
-                                            # Create test schedule
-                                            test_sch = {a: best_schedules[a].copy() for a in agents}
-                                            test_sch[agent][s_day] = test_sch[agent][s_day].copy()
-                                            test_sch[agent][s_day]["start"] = test_start
-                                            
-                                            df_test = build_dataframe_from_schedules(test_sch)
-                                            res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
-                                            test_sla = get_overall_sla(res_test)
-                                            
-                                            if test_sla > best_move_sla + (0.0001): # strictly better
-                                                best_move_sla = test_sla
-                                                best_test_schedules = test_sch
-                                                best_res_df = res_test
-                                                found_improvement = True
-                                                tested_agents.add(agent)
-                                                break # found one improvement on this agent
-                                if found_improvement: break
-                        if found_improvement: break
-                        
-                if found_improvement:
-                    best_sla = best_move_sla
-                    best_schedules = best_test_schedules
-                    moves_made += 1
-                else:
-                    # No improvement found with simple shifts, try days off swaps
+                        ints = []
+                        curr = st_dt
+                        end_dt = st_dt + timedelta(hours=9)
+                        while curr < end_dt:
+                            if (b1_s <= curr < b1_e) or (l_s <= curr < l_e) or (b2_s <= curr < b2_e):
+                                pass
+                            else:
+                                ints.append(curr.strftime("%H:%M"))
+                            curr += timedelta(minutes=15)
+                        return ints
+
+                    var_map = {}
+                    for d in daily_vars:
+                        if d["date_idx"] != -1:
+                            var_map[(d["date_idx"], d["time"])] = d["var"]
+                            
                     for surp in surpluses:
-                        if found_improvement: break
                         s_day = surp["date_idx"]
+                        s_time = surp["time"]
+                        s_time_mins = int(s_time.split(":")[0])*60 + int(s_time.split(":")[1])
                         
                         for def_int in deficits:
-                            if found_improvement: break
                             d_day = def_int["date_idx"]
-                            if s_day == d_day: continue
                             
-                            for agent in agents:
-                                if agent in tested_agents: continue
-                                sch = best_schedules[agent]
-                                
-                                # If agent works on s_day but is off on d_day
-                                if isinstance(sch[s_day], dict) and sch[d_day] == "Off":
-                                    # Swap!
-                                    test_sch = {a: best_schedules[a].copy() for a in agents}
-                                    test_sch[agent][d_day] = test_sch[agent][s_day].copy()
-                                    # Fallback start time for d_day
-                                    valid_starts = wd_starts if datetime.strptime(tb_dates[d_day], "%Y-%m-%d").weekday() < 5 else we_starts
-                                    if not valid_starts: continue
-                                    if test_sch[agent][d_day]["start"] not in valid_starts:
-                                        test_sch[agent][d_day]["start"] = valid_starts[0]
-                                    test_sch[agent][s_day] = "Off"
-                                    
-                                    df_test = build_dataframe_from_schedules(test_sch)
-                                    res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
-                                    test_sla = get_overall_sla(res_test)
-                                    
-                                    if test_sla > best_move_sla + (0.0001):
-                                        best_move_sla = test_sla
-                                        best_test_schedules = test_sch
-                                        best_res_df = res_test
-                                        found_improvement = True
-                                        tested_agents.add(agent)
-                                        break
+                            if s_day == d_day:
+                                for agent in agents:
+                                    sch = best_schedules[agent]
+                                    if isinstance(sch[s_day], dict):
+                                        a_start = sch[s_day]["start"]
+                                        a_start_mins = int(a_start.split(":")[0])*60 + int(a_start.split(":")[1])
+                                        if a_start_mins <= s_time_mins <= a_start_mins + 9*60:
+                                            valid_starts = wd_starts if datetime.strptime(tb_dates[s_day], "%Y-%m-%d").weekday() < 5 else we_starts
+                                            for test_start in valid_starts:
+                                                if test_start == a_start: continue
+                                                
+                                                score = 0
+                                                ints_old = get_active_ints(a_start)
+                                                ints_new = get_active_ints(test_start)
+                                                
+                                                all_ints = set(ints_old + ints_new)
+                                                for t in all_ints:
+                                                    v = var_map.get((s_day, t), 0)
+                                                    old_abs = abs(v)
+                                                    new_v = v
+                                                    if t in ints_old: new_v -= 1
+                                                    if t in ints_new: new_v += 1
+                                                    new_abs = abs(new_v)
+                                                    score += (old_abs - new_abs)
+                                                    
+                                                if score > best_score:
+                                                    best_score = score
+                                                    best_candidate = (agent, s_day, test_start, "shift")
+                            else:
+                                for agent in agents:
+                                    sch = best_schedules[agent]
+                                    if isinstance(sch[s_day], dict) and sch[d_day] == "Off":
+                                        valid_starts = wd_starts if datetime.strptime(tb_dates[d_day], "%Y-%m-%d").weekday() < 5 else we_starts
+                                        if not valid_starts: continue
+                                        a_start = sch[s_day]["start"]
+                                        test_start = valid_starts[0]
                                         
+                                        score = 0
+                                        ints_old = get_active_ints(a_start)
+                                        ints_new = get_active_ints(test_start)
+                                        
+                                        for t in ints_old:
+                                            v = var_map.get((s_day, t), 0)
+                                            score += abs(v) - abs(v - 1)
+                                        for t in ints_new:
+                                            v = var_map.get((d_day, t), 0)
+                                            score += abs(v) - abs(v + 1)
+                                            
+                                        if score > best_score:
+                                            best_score = score
+                                            best_candidate = (agent, s_day, d_day, test_start, "swap")
+                    
+                    if best_candidate and best_score > 0:
+                        test_sch = {a: best_schedules[a].copy() for a in agents}
+                        agent = best_candidate[0]
+                        if best_candidate[-1] == "shift":
+                            s_day = best_candidate[1]
+                            test_start = best_candidate[2]
+                            test_sch[agent][s_day] = test_sch[agent][s_day].copy()
+                            test_sch[agent][s_day]["start"] = test_start
+                        else:
+                            s_day = best_candidate[1]
+                            d_day = best_candidate[2]
+                            test_start = best_candidate[3]
+                            test_sch[agent][d_day] = test_sch[agent][s_day].copy()
+                            test_sch[agent][d_day]["start"] = test_start
+                            test_sch[agent][s_day] = "Off"
+                            
+                        df_test = build_dataframe_from_schedules(test_sch)
+                        res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
+                        test_sla = get_overall_sla(res_test)
+                        
+                        best_sla = test_sla
+                        best_schedules = test_sch
+                        best_res_df = res_test
+                        moves_made += 1
+                    else:
+                        break # No candidate found
+                else:
+                    # Deep Mode
+                    tested_agents = set()
+                    found_improvement = False
+                    
+                    for surp in surpluses:
+                        s_day = surp["date_idx"]
+                        s_time = surp["time"]
+                        s_time_mins = int(s_time.split(":")[0])*60 + int(s_time.split(":")[1])
+                        if found_improvement: break
+                        
+                        for def_int in deficits:
+                            d_day = def_int["date_idx"]
+                            if s_day == d_day:
+                                for agent in agents:
+                                    if agent in tested_agents: continue
+                                    sch = best_schedules[agent]
+                                    if isinstance(sch[s_day], dict):
+                                        a_start = sch[s_day]["start"]
+                                        a_start_mins = int(a_start.split(":")[0])*60 + int(a_start.split(":")[1])
+                                        
+                                        if a_start_mins <= s_time_mins <= a_start_mins + 9*60:
+                                            valid_starts = wd_starts if datetime.strptime(tb_dates[s_day], "%Y-%m-%d").weekday() < 5 else we_starts
+                                            
+                                            for test_start in valid_starts:
+                                                if test_start == a_start: continue
+                                                
+                                                test_sch = {a: best_schedules[a].copy() for a in agents}
+                                                test_sch[agent][s_day] = test_sch[agent][s_day].copy()
+                                                test_sch[agent][s_day]["start"] = test_start
+                                                
+                                                df_test = build_dataframe_from_schedules(test_sch)
+                                                res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
+                                                test_sla = get_overall_sla(res_test)
+                                                
+                                                if test_sla > best_move_sla + (0.0001):
+                                                    best_move_sla = test_sla
+                                                    best_test_schedules = test_sch
+                                                    best_res_df = res_test
+                                                    found_improvement = True
+                                                    tested_agents.add(agent)
+                                                    break
+                                    if found_improvement: break
+                            if found_improvement: break
+                            
                     if found_improvement:
                         best_sla = best_move_sla
                         best_schedules = best_test_schedules
                         moves_made += 1
                     else:
-                        break # No improvements found at all
+                        for surp in surpluses:
+                            if found_improvement: break
+                            s_day = surp["date_idx"]
+                            
+                            for def_int in deficits:
+                                if found_improvement: break
+                                d_day = def_int["date_idx"]
+                                if s_day == d_day: continue
+                                
+                                for agent in agents:
+                                    if agent in tested_agents: continue
+                                    sch = best_schedules[agent]
+                                    
+                                    if isinstance(sch[s_day], dict) and sch[d_day] == "Off":
+                                        test_sch = {a: best_schedules[a].copy() for a in agents}
+                                        test_sch[agent][d_day] = test_sch[agent][s_day].copy()
+                                        valid_starts = wd_starts if datetime.strptime(tb_dates[d_day], "%Y-%m-%d").weekday() < 5 else we_starts
+                                        if not valid_starts: continue
+                                        if test_sch[agent][d_day]["start"] not in valid_starts:
+                                            test_sch[agent][d_day]["start"] = valid_starts[0]
+                                        test_sch[agent][s_day] = "Off"
+                                        
+                                        df_test = build_dataframe_from_schedules(test_sch)
+                                        res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
+                                        test_sla = get_overall_sla(res_test)
+                                        
+                                        if test_sla > best_move_sla + (0.0001):
+                                            best_move_sla = test_sla
+                                            best_test_schedules = test_sch
+                                            best_res_df = res_test
+                                            found_improvement = True
+                                            tested_agents.add(agent)
+                                            break
+                                            
+                        if found_improvement:
+                            best_sla = best_move_sla
+                            best_schedules = best_test_schedules
+                            moves_made += 1
+                        else:
+                            break
                         
             self.lbl_opt_progress.configure(text=f"Optimization Complete! Made {moves_made} optimal moves.")
             
@@ -2742,7 +2849,8 @@ class WFMApp(ctk.CTk):
             import traceback
             traceback.print_exc()
         finally:
-            self.btn_opt_run.configure(state="normal")
+            if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
+            if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
             
     def render_opt_results(self, orig_configs, best_schedules, base_df, opt_df, tb_dates):
         # 1. Recommended Actions Table
