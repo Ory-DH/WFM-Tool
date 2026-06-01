@@ -84,6 +84,7 @@ class WFMApp(ctk.CTk):
         self.tab_sc = self.tabview.add("Shift Change Simulator")
         self.tab_to = self.tabview.add("Time Off Recommendation")
         self.tab_opt = self.tabview.add("Automated Shift Optimization")
+        self.tab_ot = self.tabview.add("Overtime Recommender")
 
         self.setup_dashboard_tab()
         self.setup_market_config_tab()
@@ -92,6 +93,7 @@ class WFMApp(ctk.CTk):
         self.setup_sc_tab()
         self.setup_to_tab()
         self.setup_opt_tab()
+        self.setup_ot_tab()
 
     def setup_dashboard_tab(self):
         self.tab_dashboard.grid_columnconfigure(0, weight=3)
@@ -1102,6 +1104,17 @@ class WFMApp(ctk.CTk):
                 if markets:
                     self.opt_opt_market.configure(values=markets)
                     self.opt_opt_market.set(markets[0])
+
+
+            if hasattr(self, 'ot_start'):
+                self.ot_start.configure(values=dates)
+                self.ot_start.set(dates[0])
+                
+            if hasattr(self, 'ot_market') and hasattr(self, 'market_vars'):
+                markets = list(self.market_vars.keys())
+                if markets:
+                    self.ot_market.configure(values=markets)
+                    self.ot_market.set(markets[0])
 
     def on_nh_start_change(self, start_date_str):
         # Calculate exactly 6 days after start_date_str
@@ -2849,6 +2862,309 @@ class WFMApp(ctk.CTk):
         for w in self.opt_heatmap_frame.winfo_children(): w.destroy()
         self.render_heatmap(opt_df, parent_frame=self.opt_heatmap_frame)
 
+
+
+
+
+    def setup_ot_tab(self):
+        self.tab_ot.grid_columnconfigure(0, weight=1)
+        self.tab_ot.grid_columnconfigure(1, weight=3)
+        self.tab_ot.grid_rowconfigure(0, weight=1)
+
+        controls_frame = ctk.CTkFrame(self.tab_ot, width=300)
+        controls_frame.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+        controls_frame.grid_propagate(False)
+
+        ctk.CTkLabel(controls_frame, text="Overtime Recommender", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=10)
+
+        ctk.CTkLabel(controls_frame, text="Target Market:").pack(anchor="w", padx=10)
+        self.ot_market = ctk.CTkOptionMenu(controls_frame, values=["None"])
+        self.ot_market.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(controls_frame, text="Select Start Date:").pack(anchor="w", padx=10, pady=(10, 0))
+        self.ot_start = ctk.CTkOptionMenu(controls_frame, values=["-"])
+        self.ot_start.pack(fill="x", padx=10, pady=5)
+        
+        ctk.CTkLabel(controls_frame, text="Select End Date:").pack(anchor="w", padx=10, pady=(10, 0))
+        self.ot_end = ctk.CTkOptionMenu(controls_frame, values=["-"])
+        self.ot_end.pack(fill="x", padx=10, pady=5)
+
+        self.btn_ot_run = ctk.CTkButton(controls_frame, text="Generate OT Plan", command=lambda: threading.Thread(target=self.run_ot_thread).start(), fg_color="purple", hover_color="darkmagenta")
+        self.btn_ot_run.pack(fill="x", padx=10, pady=(20, 5))
+
+        self.lbl_ot_progress = ctk.CTkLabel(controls_frame, text="", text_color="gray")
+        self.lbl_ot_progress.pack(pady=5)
+
+        self.ot_content_frame = ctk.CTkScrollableFrame(self.tab_ot)
+        self.ot_content_frame.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
+
+        ctk.CTkLabel(self.ot_content_frame, text="Recommended Overtime (1-Hour Blocks)", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=10)
+        self.ot_actions_frame = ctk.CTkFrame(self.ot_content_frame)
+        self.ot_actions_frame.pack(fill="x", padx=10, pady=5)
+
+        ctk.CTkLabel(self.ot_content_frame, text="Daily SLA Impact", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=(20, 10))
+        self.ot_sla_frame = ctk.CTkFrame(self.ot_content_frame)
+        self.ot_sla_frame.pack(fill="x", padx=10, pady=5)
+
+    def run_ot_thread(self):
+        self.lbl_ot_progress.configure(text="Generating OT Plan...")
+        if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="disabled")
+        try:
+            target_mkt = self.ot_market.get()
+            start_date = self.ot_start.get()
+            end_date = self.ot_end.get()
+            
+            d1 = datetime.strptime(start_date, "%Y-%m-%d")
+            d2 = datetime.strptime(end_date, "%Y-%m-%d")
+            if d1 > d2:
+                self.lbl_ot_progress.configure(text="Error: Start > End Date")
+                if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
+                return
+
+            fct = self.fct_path.get()
+            
+            if not hasattr(self, 'df_sch_raw') or getattr(self, 'df_sch_raw', None) is None or getattr(self, 'df_sch_raw').empty:
+                self.lbl_ot_progress.configure(text="Error: Schedule not loaded")
+                if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
+                return
+
+            market_hours = {}
+            for mkt, vars in self.market_vars.items():
+                market_hours[mkt] = {
+                    "weekday": (vars["wd_o"].get(), vars["wd_c"].get()),
+                    "weekend": (vars["we_o"].get(), vars["we_c"].get())
+                }
+                
+            df_forecast = self.parse_fct(fct)
+            df_sch_current = self.df_sch_raw.copy()
+            target_markets = [target_mkt]
+            
+            tb_dates = []
+            curr = d1
+            while curr <= d2:
+                tb_dates.append(curr.strftime("%Y-%m-%d"))
+                curr += timedelta(days=1)
+                
+            self.lbl_ot_progress.configure(text="Calculating baseline SLA...")
+            res_base_df = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, tb_dates[0], tb_dates[-1])
+            if res_base_df.empty:
+                self.lbl_ot_progress.configure(text="No baseline data.")
+                if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
+                return
+                
+            # Filter failing days
+            failing_days = []
+            baseline_slas = {}
+            for d_str in tb_dates:
+                day_df = res_base_df[res_base_df['Interval'].dt.strftime('%Y-%m-%d') == d_str]
+                if not day_df.empty and day_df['Volume'].sum() > 0:
+                    d_sla = np.average(day_df['SLA'], weights=day_df['Volume'])
+                else:
+                    d_sla = 0.0
+                baseline_slas[d_str] = d_sla
+                if d_sla < 0.8:
+                    failing_days.append(d_str)
+
+            if not failing_days:
+                self.lbl_ot_progress.configure(text="No failing days detected. Target SLA met!")
+                self.render_ot_results({}, baseline_slas, baseline_slas, tb_dates)
+                if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
+                return
+            
+            m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
+            df_sch_mod = df_sch_current[df_sch_current['Scheduling Period'].str.contains(m_pattern, na=False, case=False)].copy()
+            
+            def get_valid_starts(open_str, close_str):
+                if open_str == "Closed" or close_str == "Closed": return []
+                o_h, o_m = map(int, open_str.split(':'))
+                c_h, c_m = map(int, close_str.split(':'))
+                return (o_h*60 + o_m, c_h*60 + c_m)
+
+            recommended_ot = {} 
+            optimized_slas = baseline_slas.copy()
+            current_df = df_sch_current.copy()
+            
+            for failing_date in failing_days:
+                self.lbl_ot_progress.configure(text=f"Optimizing {failing_date}...")
+                d_obj = datetime.strptime(failing_date, "%Y-%m-%d")
+                mapped_date = d_obj.strftime("%m/%d/%Y")
+                is_weekend = d_obj.weekday() >= 5
+                mkt_h = market_hours[target_mkt]
+                open_str, close_str = mkt_h['weekend'] if is_weekend else mkt_h['weekday']
+                
+                if open_str == "Closed" or close_str == "Closed": continue
+                o_mins, c_mins = get_valid_starts(open_str, close_str)
+                
+                day_agents_df = df_sch_mod[(df_sch_mod['Date'] == mapped_date) & 
+                                           (~df_sch_mod['Shift Assignment'].str.contains('Off', na=False, case=False)) &
+                                           (~df_sch_mod['Shift Assignment'].str.contains('Time', na=False, case=False))]
+                
+                candidates = []
+                for idx, row in day_agents_df.iterrows():
+                    emp_id = row[self.emp_col]
+                    shift_ass = str(row['Shift Assignment'])
+                    times = re.findall(r'(\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [AP]M)', shift_ass)
+                    if len(times) >= 2:
+                        try:
+                            st_dt = datetime.strptime(times[0], '%m/%d/%Y %I:%M %p')
+                            en_dt = datetime.strptime(times[1], '%m/%d/%Y %I:%M %p')
+                            skill = "Phone & Chat"
+                            skill_lower = shift_ass.lower()
+                            if "phone" in skill_lower and "chat" not in skill_lower: skill = "Phone"
+                            elif "chat" in skill_lower and "phone" not in skill_lower: skill = "Chat"
+                            elif "email" in skill_lower: skill = "Email"
+                            st_mins = st_dt.hour*60 + st_dt.minute
+                            en_mins = en_dt.hour*60 + en_dt.minute
+                            if st_mins >= o_mins and en_mins <= c_mins:
+                                candidates.append({
+                                    "emp": emp_id,
+                                    "st": st_dt,
+                                    "en": en_dt,
+                                    "st_mins": st_mins,
+                                    "en_mins": en_mins,
+                                    "ot_pre": 0,
+                                    "ot_post": 0,
+                                    "skill": skill,
+                                    "shift_ass": shift_ass
+                                })
+                        except:
+                            pass
+                            
+                for step in range(100): # max 100 extensions per day
+                    day_res = self.core_math_engine(df_forecast, current_df, target_markets, market_hours, failing_date, failing_date)
+                    if day_res.empty: break
+                    current_sla = np.average(day_res['SLA'], weights=day_res['Volume']) if day_res['Volume'].sum() > 0 else 0.0
+                    
+                    if current_sla >= 0.80:
+                        optimized_slas[failing_date] = current_sla
+                        break
+                        
+                    vars_col = day_res['Head_Variance']
+                    max_deficit_idx = vars_col.idxmax()
+                    val = vars_col.at[max_deficit_idx]
+                    if val <= 0:
+                        optimized_slas[failing_date] = current_sla
+                        break
+                        
+                    int_time = day_res.at[max_deficit_idx, 'Interval']
+                    int_mins = int_time.hour*60 + int_time.minute
+                    
+                    best_move = None
+                    for cand in candidates:
+                        # PRE-SHIFT OT
+                        if cand['st_mins'] > o_mins:
+                            increment = 60 if cand['ot_pre'] == 0 else 30
+                            test_st_mins = cand['st_mins'] - increment
+                            if test_st_mins >= o_mins and test_st_mins <= int_mins:
+                                best_move = ("PRE", cand, test_st_mins, increment)
+                                break
+                        # POST-SHIFT OT
+                        if cand['en_mins'] < c_mins:
+                            increment = 60 if cand['ot_post'] == 0 else 30
+                            test_en_mins = cand['en_mins'] + increment
+                            if test_en_mins <= c_mins and test_en_mins > int_mins:
+                                best_move = ("POST", cand, test_en_mins, increment)
+                                break
+                                
+                    if best_move:
+                        move_type, cand, new_val, added_mins = best_move
+                        added_hours = added_mins / 60.0
+                        
+                        if move_type == "PRE":
+                            ot_start_mins = new_val
+                            ot_end_mins = cand['st_mins']
+                            cand['ot_pre'] += added_mins
+                            cand['st_mins'] = new_val
+                            cand['st'] = cand['st'].replace(hour=new_val//60, minute=new_val%60)
+                        else:
+                            ot_start_mins = cand['en_mins']
+                            ot_end_mins = new_val
+                            cand['ot_post'] += added_mins
+                            cand['en_mins'] = new_val
+                            cand['en'] = cand['en'].replace(hour=new_val//60, minute=new_val%60)
+                            
+                        block_s = (ot_start_mins // 60) * 60
+                        
+                        while block_s < ot_end_mins:
+                            block_e = block_s + 60
+                            overlap_start = max(block_s, ot_start_mins)
+                            overlap_end = min(block_e, ot_end_mins)
+                            overlap_hours = (overlap_end - overlap_start) / 60.0
+                            
+                            blk_s_str = f"{block_s//60:02d}:{block_s%60:02d}"
+                            blk_e_str = f"{block_e//60:02d}:{block_e%60:02d}"
+                            block_str = f"{blk_s_str} - {blk_e_str}"
+                            
+                            key = (failing_date, block_str, cand['skill'])
+                            if key not in recommended_ot:
+                                recommended_ot[key] = 0.0
+                            recommended_ot[key] += overlap_hours
+                            block_s += 60
+
+                        s_str = f"{mapped_date} {cand['st'].strftime('%I:%M %p')}"
+                        e_str = f"{mapped_date} {cand['en'].strftime('%I:%M %p')}"
+                        new_ass = f"{s_str} - {e_str} {cand['skill']}"
+                        
+                        idx_to_replace = current_df[(current_df['Date'] == mapped_date) & (current_df[self.emp_col] == cand['emp'])].index
+                        current_df.loc[idx_to_replace, 'Shift Assignment'] = new_ass
+                    else:
+                        # try candidates that don't cover int_mins but still add OT, strictly optional, but might help
+                        # actually if no one can cover it, we can't solve this int. breaking the day loop.
+                        break
+                
+                # final SLA record
+                day_res = self.core_math_engine(df_forecast, current_df, target_markets, market_hours, failing_date, failing_date)
+                if not day_res.empty:
+                    current_sla = np.average(day_res['SLA'], weights=day_res['Volume']) if day_res['Volume'].sum() > 0 else 0.0
+                    optimized_slas[failing_date] = current_sla
+
+            self.lbl_ot_progress.configure(text=f"Optimization Complete!")
+            self.render_ot_results(recommended_ot, baseline_slas, optimized_slas, failing_days)
+
+        except Exception as e:
+            self.lbl_ot_progress.configure(text=f"Error: {e}")
+            import traceback
+            traceback.print_exc()
+        finally:
+            if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
+            
+    def render_ot_results(self, recommended_ot, baseline_slas, optimized_slas, failing_days):
+        for w in self.ot_actions_frame.winfo_children(): w.destroy()
+        
+        headers = ["Date", "OT Time Block", "Skill", "Total OT Hours Recommended"]
+        for col, text in enumerate(headers):
+            ctk.CTkLabel(self.ot_actions_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+            
+        # We should logically group them and sort
+        sorted_keys = sorted(recommended_ot.keys(), key=lambda x: (x[0], x[1], x[2]))
+            
+        row_idx = 1
+        for key in sorted_keys:
+            hours = recommended_ot[key]
+            if hours <= 0: continue
+            date_str, block, skill = key
+            ctk.CTkLabel(self.ot_actions_frame, text=date_str).grid(row=row_idx, column=0, padx=10, pady=2, sticky="w")
+            ctk.CTkLabel(self.ot_actions_frame, text=block, text_color="purple").grid(row=row_idx, column=1, padx=10, pady=2, sticky="w")
+            ctk.CTkLabel(self.ot_actions_frame, text=skill).grid(row=row_idx, column=2, padx=10, pady=2, sticky="w")
+            ctk.CTkLabel(self.ot_actions_frame, text=f"{hours:.1f} Hours", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=3, padx=10, pady=2)
+            row_idx += 1
+            
+        if row_idx == 1:
+            ctk.CTkLabel(self.ot_actions_frame, text="No overtime recommendations made.").grid(row=row_idx, column=0, columnspan=4, pady=10)
+            
+        for w in self.ot_sla_frame.winfo_children(): w.destroy()
+        headers = ["Date", "SLA Before", "SLA After"]
+        for col, text in enumerate(headers):
+            ctk.CTkLabel(self.ot_sla_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+            
+        for i, d_str in enumerate(failing_days):
+            b_sla = baseline_slas.get(d_str, 0.0)
+            o_sla = optimized_slas.get(d_str, b_sla)
+            
+            ctk.CTkLabel(self.ot_sla_frame, text=d_str).grid(row=i+1, column=0, padx=10, pady=5)
+            ctk.CTkLabel(self.ot_sla_frame, text=f"{b_sla*100:.2f}%").grid(row=i+1, column=1, padx=10, pady=5)
+            color = "green" if o_sla >= 0.8 else "red"
+            ctk.CTkLabel(self.ot_sla_frame, text=f"{o_sla*100:.2f}%", text_color=color).grid(row=i+1, column=2, padx=10, pady=5)
 
 if __name__ == "__main__":
     app = WFMApp()
