@@ -1109,6 +1109,8 @@ class WFMApp(ctk.CTk):
             if hasattr(self, 'ot_start'):
                 self.ot_start.configure(values=dates)
                 self.ot_start.set(dates[0])
+                self.ot_end.configure(values=dates)
+                self.ot_end.set(dates[min(len(dates)-1, 6)])
                 
             if hasattr(self, 'ot_market') and hasattr(self, 'market_vars'):
                 markets = list(self.market_vars.keys())
