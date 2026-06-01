@@ -2468,6 +2468,24 @@ class WFMApp(ctk.CTk):
                 curr += timedelta(days=1)
                 
             m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
+            
+            # Step 1: Base SLA on raw unmodified data
+            self.lbl_opt_progress.configure(text="Calculating pure baseline...")
+            res_base_df = self.core_math_engine(df_forecast, df_sch_current, target_markets, market_hours, tb_dates[0], tb_dates[-1])
+            if res_base_df.empty:
+                self.lbl_opt_progress.configure(text="No baseline data.")
+                if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
+                if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
+                return
+                
+            def get_overall_sla(res_df):
+                if res_df.empty or res_df['Volume'].sum() == 0: return 0.0
+                return np.average(res_df['SLA'], weights=res_df['Volume'])
+                
+            best_sla = get_overall_sla(res_base_df)
+            best_res_df = res_base_df
+            
+            # Extract target market's agents to find profiles
             df_sch_mod = df_sch_current[df_sch_current['Scheduling Period'].str.contains(m_pattern, na=False, case=False)]
             agents = list(df_sch_mod[self.emp_col].dropna().unique())
             
@@ -2499,6 +2517,7 @@ class WFMApp(ctk.CTk):
                     day_valid_starts.append(get_valid_starts(market_hours[target_mkt]["weekend"][0], market_hours[target_mkt]["weekend"][1]))
             
             profiles = {}
+            profile_agents = {}
             for agent in agents:
                 off_days = []
                 starts = []
@@ -2540,82 +2559,10 @@ class WFMApp(ctk.CTk):
                 profile_key = (tuple(sorted(off_days)), maj_start, maj_skill)
                 if profile_key not in profiles:
                     profiles[profile_key] = 0
+                    profile_agents[profile_key] = []
                 profiles[profile_key] += 1
+                profile_agents[profile_key].append(agent)
 
-            orig_profiles = profiles.copy()
-            
-            df_sch_base = df_sch_current.copy()
-            cond_base = (df_sch_base['Date'].isin(mapped_dates)) & (df_sch_base['Scheduling Period'].str.contains(m_pattern, na=False, case=False))
-            df_sch_base = df_sch_base[~cond_base]
-            
-            def build_df_from_profiles(profs):
-                new_rows = []
-                emp_counter = 1
-                for (off_days, start, skill), count in profs.items():
-                    for c in range(count):
-                        emp_id = f"Opt_Agent_{emp_counter}"
-                        emp_counter += 1
-                        for idx, base_date_str in enumerate(mapped_dates):
-                            if idx in off_days:
-                                new_rows.append({
-                                    self.emp_col: emp_id,
-                                    'Date': base_date_str,
-                                    'Scheduling Period': target_mkt,
-                                    'Shift Assignment': 'Off',
-                                    'Shift Events': ''
-                                })
-                            else:
-                                st_dt = datetime.strptime(start, "%H:%M")
-                                end_dt = st_dt + timedelta(hours=9)
-                                b1_s = st_dt + timedelta(hours=1.5)
-                                b1_e = b1_s + timedelta(minutes=15)
-                                l_s = st_dt + timedelta(hours=3.5)
-                                l_e = l_s + timedelta(hours=1)
-                                b2_s = st_dt + timedelta(hours=7.5)
-                                b2_e = b2_s + timedelta(minutes=15)
-                                
-                                start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
-                                end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
-                                shift_ass = f"{start_str} - {end_str} {skill}"
-                                
-                                evts = []
-                                evts.append(f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')}")
-                                evts.append(f"Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')}")
-                                evts.append(f"Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}")
-                                
-                                new_rows.append({
-                                    self.emp_col: emp_id,
-                                    'Date': base_date_str,
-                                    'Scheduling Period': target_mkt,
-                                    'Shift Assignment': shift_ass,
-                                    'Shift Events': " | ".join(evts)
-                                })
-                df_test = df_sch_base.copy()
-                if new_rows:
-                    df_new = pd.DataFrame(new_rows)
-                    for col in df_test.columns:
-                        if col not in df_new.columns:
-                            df_new[col] = ""
-                    df_test = pd.concat([df_test, df_new], ignore_index=True)
-                return df_test
-                
-            self.lbl_opt_progress.configure(text="Calculating baseline...")
-            base_df = build_df_from_profiles(profiles)
-            res_base_df = self.core_math_engine(df_forecast, base_df, target_markets, market_hours, tb_dates[0], tb_dates[-1])
-            if res_base_df.empty:
-                self.lbl_opt_progress.configure(text="No baseline data.")
-                if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
-                if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
-                return
-                
-            def get_overall_sla(res_df):
-                if res_df.empty or res_df['Volume'].sum() == 0: return 0.0
-                return np.average(res_df['SLA'], weights=res_df['Volume'])
-                
-            best_sla = get_overall_sla(res_base_df)
-            best_profiles = profiles.copy()
-            best_res_df = res_base_df
-            
             import itertools
             valid_target_profiles = []
             possible_off_pairs = list(itertools.combinations(range(7), 2))
@@ -2658,8 +2605,64 @@ class WFMApp(ctk.CTk):
                 
             profile_active_cache = {}
             
+            def build_shifted_df(df_base, agent_to_remove, t_prof):
+                # Drops all rows for agent_to_remove from df_base and appends the new t_prof
+                df_new = df_base[df_base[self.emp_col] != agent_to_remove].copy()
+                off_days, start, skill = t_prof
+                
+                new_rows = []
+                for idx, base_date_str in enumerate(mapped_dates):
+                    if idx in off_days:
+                        new_rows.append({
+                            self.emp_col: agent_to_remove,
+                            'Date': base_date_str,
+                            'Scheduling Period': target_mkt,
+                            'Shift Assignment': 'Off',
+                            'Shift Events': ''
+                        })
+                    else:
+                        st_dt = datetime.strptime(start, "%H:%M")
+                        end_dt = st_dt + timedelta(hours=9)
+                        b1_s = st_dt + timedelta(hours=1.5)
+                        b1_e = b1_s + timedelta(minutes=15)
+                        l_s = st_dt + timedelta(hours=3.5)
+                        l_e = l_s + timedelta(hours=1)
+                        b2_s = st_dt + timedelta(hours=7.5)
+                        b2_e = b2_s + timedelta(minutes=15)
+                        
+                        start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                        end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                        shift_ass = f"{start_str} - {end_str} {skill}"
+                        
+                        # Fix: use ; delimiter for standard breaks
+                        evts = []
+                        evts.append(f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')}")
+                        evts.append(f"Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')}")
+                        evts.append(f"Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}")
+                        
+                        new_rows.append({
+                            self.emp_col: agent_to_remove,
+                            'Date': base_date_str,
+                            'Scheduling Period': target_mkt,
+                            'Shift Assignment': shift_ass,
+                            'Shift Events': "; ".join(evts)
+                        })
+                df_append = pd.DataFrame(new_rows)
+                for col in df_new.columns:
+                    if col not in df_append.columns:
+                        df_append[col] = ""
+                # Match column order
+                df_append = df_append[df_new.columns.intersection(df_append.columns)]
+                df_new = pd.concat([df_new, df_append], ignore_index=True)
+                return df_new
+                
+            current_df = df_sch_current.copy()
+            current_profiles = profiles.copy()
+            current_profile_agents = {k: list(v) for k, v in profile_agents.items()}
+            
             MAX_MOVES = 30
             moves_made = 0
+            moves_log = {}
             
             for iteration in range(MAX_MOVES):
                 self.lbl_opt_progress.configure(text=f"Optimization Iteration {iteration+1} (Current SLA: {best_sla*100:.2f}%)")
@@ -2680,7 +2683,7 @@ class WFMApp(ctk.CTk):
                 surpluses = [x for x in sorted_vars if x["var"] > 0][-30:]
                 
                 surplus_profiles = []
-                for p_key, count in best_profiles.items():
+                for p_key, count in current_profiles.items():
                     if count <= 0: continue
                     if p_key not in profile_active_cache: profile_active_cache[p_key] = get_profile_active_ints(p_key)
                     p_active = profile_active_cache[p_key]
@@ -2715,61 +2718,66 @@ class WFMApp(ctk.CTk):
                 if mode == "fast":
                     if candidates:
                         _, s_prof, t_prof = candidates[0]
-                        best_profiles[s_prof] -= 1
-                        if t_prof not in best_profiles: best_profiles[t_prof] = 0
-                        best_profiles[t_prof] += 1
+                        agent_to_move = current_profile_agents[s_prof].pop()
+                        current_profiles[s_prof] -= 1
                         
-                        df_test = build_df_from_profiles(best_profiles)
+                        if t_prof not in current_profiles: 
+                            current_profiles[t_prof] = 0
+                            current_profile_agents[t_prof] = []
+                        current_profiles[t_prof] += 1
+                        current_profile_agents[t_prof].append(agent_to_move)
+                        
+                        df_test = build_shifted_df(current_df, agent_to_move, t_prof)
                         res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
                         best_sla = get_overall_sla(res_test)
                         best_res_df = res_test
+                        current_df = df_test
+                        
+                        moves_log[(s_prof, t_prof)] = moves_log.get((s_prof, t_prof), 0) + 1
                         moves_made += 1
                     else:
                         break
                 else: 
                     found_improvement = False
                     best_move_sla = best_sla
+                    best_s_prof, best_t_prof = None, None
+                    best_agent = None
+                    best_df_test = None
+                    
                     for _, s_prof, t_prof in candidates[:50]:
-                        test_profiles = best_profiles.copy()
-                        test_profiles[s_prof] -= 1
-                        if t_prof not in test_profiles: test_profiles[t_prof] = 0
-                        test_profiles[t_prof] += 1
+                        if not current_profile_agents[s_prof]: continue
+                        agent_to_move = current_profile_agents[s_prof][-1] # Peek
                         
-                        df_test = build_df_from_profiles(test_profiles)
+                        df_test = build_shifted_df(current_df, agent_to_move, t_prof)
                         res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
                         test_sla = get_overall_sla(res_test)
                         
                         if test_sla > best_move_sla + 0.0001:
                             best_move_sla = test_sla
                             best_res_df = res_test
-                            best_profiles = test_profiles
                             found_improvement = True
+                            best_s_prof = s_prof
+                            best_t_prof = t_prof
+                            best_agent = agent_to_move
+                            best_df_test = df_test
                             break
+                            
                     if found_improvement:
+                        current_profile_agents[best_s_prof].remove(best_agent)
+                        current_profiles[best_s_prof] -= 1
+                        if best_t_prof not in current_profiles: 
+                            current_profiles[best_t_prof] = 0
+                            current_profile_agents[best_t_prof] = []
+                        current_profiles[best_t_prof] += 1
+                        current_profile_agents[best_t_prof].append(best_agent)
+                        
+                        current_df = best_df_test
                         best_sla = best_move_sla
+                        moves_log[(best_s_prof, best_t_prof)] = moves_log.get((best_s_prof, best_t_prof), 0) + 1
                         moves_made += 1
                     else:
                         break
                         
-            moves_log = {}
-            orig = orig_profiles.copy()
-            final = best_profiles.copy()
-            for p in list(orig.keys()):
-                if p in final:
-                    common = min(orig[p], final[p])
-                    orig[p] -= common
-                    final[p] -= common
-            sources = []
-            for p, count in orig.items():
-                for _ in range(count): sources.append(p)
-            destinations = []
-            for p, count in final.items():
-                for _ in range(count): destinations.append(p)
-            for i in range(min(len(sources), len(destinations))):
-                s = sources[i]
-                d = destinations[i]
-                moves_log[(s, d)] = moves_log.get((s, d), 0) + 1
-            
             self.lbl_opt_progress.configure(text=f"Optimization Complete! Made {moves_made} optimal moves.")
             self.render_opt_results(moves_log, res_base_df, best_res_df, tb_dates)
             
@@ -2780,7 +2788,6 @@ class WFMApp(ctk.CTk):
         finally:
             if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
             if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
-            
     def render_opt_results(self, moves_log, base_df, opt_df, tb_dates):
         for w in self.opt_actions_frame.winfo_children(): w.destroy()
         
