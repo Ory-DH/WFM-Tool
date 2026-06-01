@@ -2563,9 +2563,8 @@ class WFMApp(ctk.CTk):
                 profiles[profile_key] += 1
                 profile_agents[profile_key].append(agent)
 
-            import itertools
             valid_target_profiles = []
-            possible_off_pairs = list(itertools.combinations(range(7), 2))
+            possible_off_pairs = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (0, 6)]
             all_skills = set(k[2] for k in profiles.keys())
             
             for off_pair in possible_off_pairs:
