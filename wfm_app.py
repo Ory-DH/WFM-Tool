@@ -2969,7 +2969,7 @@ class WFMApp(ctk.CTk):
 
             if not failing_days:
                 self.lbl_ot_progress.configure(text="No failing days detected. Target SLA met!")
-                self.render_ot_results({}, baseline_slas, baseline_slas, tb_dates)
+                self.render_ot_results({}, baseline_slas, baseline_slas, failing_days, tb_dates)
                 if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
                 return
             
@@ -3011,10 +3011,6 @@ class WFMApp(ctk.CTk):
                             st_dt = datetime.strptime(times[0], '%m/%d/%Y %I:%M %p')
                             en_dt = datetime.strptime(times[1], '%m/%d/%Y %I:%M %p')
                             skill = "Phone & Chat"
-                            skill_lower = shift_ass.lower()
-                            if "phone" in skill_lower and "chat" not in skill_lower: skill = "Phone"
-                            elif "chat" in skill_lower and "phone" not in skill_lower: skill = "Chat"
-                            elif "email" in skill_lower: skill = "Email"
                             st_mins = st_dt.hour*60 + st_dt.minute
                             en_mins = en_dt.hour*60 + en_dt.minute
                             if st_mins >= o_mins and en_mins <= c_mins:
@@ -3121,7 +3117,7 @@ class WFMApp(ctk.CTk):
                     optimized_slas[failing_date] = current_sla
 
             self.lbl_ot_progress.configure(text=f"Optimization Complete!")
-            self.render_ot_results(recommended_ot, baseline_slas, optimized_slas, failing_days)
+            self.render_ot_results(recommended_ot, baseline_slas, optimized_slas, failing_days, tb_dates)
 
         except Exception as e:
             self.lbl_ot_progress.configure(text=f"Error: {e}")
@@ -3130,29 +3126,34 @@ class WFMApp(ctk.CTk):
         finally:
             if hasattr(self, 'btn_ot_run'): self.btn_ot_run.configure(state="normal")
             
-    def render_ot_results(self, recommended_ot, baseline_slas, optimized_slas, failing_days):
+    def render_ot_results(self, recommended_ot, baseline_slas, optimized_slas, failing_days, tb_dates):
         for w in self.ot_actions_frame.winfo_children(): w.destroy()
         
-        headers = ["Date", "OT Time Block", "Skill", "Total OT Hours Recommended"]
-        for col, text in enumerate(headers):
-            ctk.CTkLabel(self.ot_actions_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
-            
-        # We should logically group them and sort
-        sorted_keys = sorted(recommended_ot.keys(), key=lambda x: (x[0], x[1], x[2]))
-            
-        row_idx = 1
-        for key in sorted_keys:
-            hours = recommended_ot[key]
-            if hours <= 0: continue
-            date_str, block, skill = key
-            ctk.CTkLabel(self.ot_actions_frame, text=date_str).grid(row=row_idx, column=0, padx=10, pady=2, sticky="w")
-            ctk.CTkLabel(self.ot_actions_frame, text=block, text_color="purple").grid(row=row_idx, column=1, padx=10, pady=2, sticky="w")
-            ctk.CTkLabel(self.ot_actions_frame, text=skill).grid(row=row_idx, column=2, padx=10, pady=2, sticky="w")
-            ctk.CTkLabel(self.ot_actions_frame, text=f"{hours:.1f} Hours", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=3, padx=10, pady=2)
-            row_idx += 1
-            
-        if row_idx == 1:
-            ctk.CTkLabel(self.ot_actions_frame, text="No overtime recommendations made.").grid(row=row_idx, column=0, columnspan=4, pady=10)
+        # Build set of all unique blocks
+        all_blocks = list(set(k[1] for k in recommended_ot.keys() if recommended_ot[k] > 0))
+        # Sort chronologically, "HH:MM - HH:MM"
+        all_blocks.sort()
+        
+        if not all_blocks:
+            ctk.CTkLabel(self.ot_actions_frame, text="No overtime recommendations made.").grid(row=1, column=0, pady=10)
+        else:
+            # Table headers
+            ctk.CTkLabel(self.ot_actions_frame, text="Time Block", font=ctk.CTkFont(weight="bold")).grid(row=0, column=0, padx=10, pady=5)
+            for col, date_str in enumerate(tb_dates, start=1):
+                ctk.CTkLabel(self.ot_actions_frame, text=date_str, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
+                
+            # Rows
+            for row_idx, block in enumerate(all_blocks, start=1):
+                ctk.CTkLabel(self.ot_actions_frame, text=block, font=ctk.CTkFont(weight="bold"), text_color="purple").grid(row=row_idx, column=0, padx=10, pady=2)
+                for col, date_str in enumerate(tb_dates, start=1):
+                    # Skill is always "Phone & Chat"
+                    key = (date_str, block, "Phone & Chat")
+                    hours = recommended_ot.get(key, 0.0)
+                    if hours > 0:
+                        val_str = f"{hours:.1f}"
+                    else:
+                        val_str = "-"
+                    ctk.CTkLabel(self.ot_actions_frame, text=val_str).grid(row=row_idx, column=col, padx=10, pady=2)
             
         for w in self.ot_sla_frame.winfo_children(): w.destroy()
         headers = ["Date", "SLA Before", "SLA After"]
