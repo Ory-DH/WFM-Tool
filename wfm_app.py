@@ -2424,6 +2424,7 @@ class WFMApp(ctk.CTk):
 
 
 
+
     def run_opt_thread(self, mode="deep"):
         self.lbl_opt_progress.configure(text=f"Running Automated Shift Optimization ({mode.title()} Mode)...")
         if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="disabled")
@@ -2466,46 +2467,15 @@ class WFMApp(ctk.CTk):
                 tb_dates.append(curr.strftime("%Y-%m-%d"))
                 curr += timedelta(days=1)
                 
-            # Filter schedule for target market and dates active
             m_pattern = "|".join(target_markets) if target_markets else "XYZ_NO_MATCH"
             df_sch_mod = df_sch_current[df_sch_current['Scheduling Period'].str.contains(m_pattern, na=False, case=False)]
             agents = list(df_sch_mod[self.emp_col].dropna().unique())
             
-            # Create a simplified internal representation of schedules
-            agent_schedules = {}
+            day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            date_objs = [datetime.strptime(d, "%Y-%m-%d") for d in tb_dates]
+            day_of_week_idx = [d.weekday() for d in date_objs]
+            mapped_dates = [d.strftime("%m/%d/%Y") for d in date_objs]
             
-            for agent in agents:
-                agent_day_data = {}
-                for idx, d_str in enumerate(tb_dates):
-                    dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
-                    base_date_str = dt_obj.strftime("%m/%d/%Y")
-                    a_day = df_sch_current[(df_sch_current['Date'] == base_date_str) & (df_sch_current[self.emp_col] == agent)]
-                    if a_day.empty: 
-                        agent_day_data[idx] = None
-                        continue
-                        
-                    shift_ass = str(a_day.iloc[0].get('Shift Assignment', ''))
-                    if "Off" in shift_ass or "Time" in shift_ass:
-                        agent_day_data[idx] = "Off"
-                        continue
-                        
-                    times = re.findall(r'\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [AP]M', shift_ass)
-                    if len(times) == 2:
-                        try:
-                            st_dt = datetime.strptime(times[0], '%m/%d/%Y %I:%M %p')
-                            skill_lower = shift_ass.lower()
-                            skill = "Phone & Chat"
-                            if "phone" in skill_lower and "chat" not in skill_lower: skill = "Phone"
-                            elif "chat" in skill_lower and "phone" not in skill_lower: skill = "Chat"
-                            elif "email" in skill_lower: skill = "Email"
-                            agent_day_data[idx] = {"start": st_dt.strftime("%H:%M"), "skill": skill, "orig": shift_ass}
-                        except:
-                            agent_day_data[idx] = None
-                    else:
-                        agent_day_data[idx] = None
-                
-                agent_schedules[agent] = agent_day_data
-                
             def get_valid_starts(open_str, close_str):
                 if open_str == "Closed" or close_str == "Closed": return []
                 o_h, o_m = map(int, open_str.split(':'))
@@ -2521,61 +2491,106 @@ class WFMApp(ctk.CTk):
                             valid_starts.append(f"{h:02d}:{m:02d}")
                 return valid_starts
                 
-            wd_starts = get_valid_starts(market_hours[target_mkt]["weekday"][0], market_hours[target_mkt]["weekday"][1])
-            we_starts = get_valid_starts(market_hours[target_mkt]["weekend"][0], market_hours[target_mkt]["weekend"][1])
-
-            def build_dataframe_from_schedules(agent_sch_dict):
-                df_test = df_sch_current.copy()
-                mapped_dates = [datetime.strptime(d_str, "%Y-%m-%d").strftime("%m/%d/%Y") for d_str in tb_dates]
+            day_valid_starts = []
+            for d in day_of_week_idx:
+                if d < 5:
+                    day_valid_starts.append(get_valid_starts(market_hours[target_mkt]["weekday"][0], market_hours[target_mkt]["weekday"][1]))
+                else:
+                    day_valid_starts.append(get_valid_starts(market_hours[target_mkt]["weekend"][0], market_hours[target_mkt]["weekend"][1]))
+            
+            profiles = {}
+            for agent in agents:
+                off_days = []
+                starts = []
+                skills = []
                 
-                # Remove agents from current week
-                cond = (df_test['Date'].isin(mapped_dates)) & (df_test[self.emp_col].isin(agent_sch_dict.keys()))
-                df_test = df_test[~cond]
-                
-                new_rows = []
-                for agent, sch in agent_sch_dict.items():
-                    for idx, day_info in sch.items():
-                        base_date_str = mapped_dates[idx]
-                        if day_info is None: continue
-                        if day_info == "Off":
-                            new_rows.append({
-                                self.emp_col: agent,
-                                'Date': base_date_str,
-                                'Scheduling Period': target_mkt,
-                                'Shift Assignment': 'Off',
-                                'Shift Events': ''
-                            })
-                            continue
+                for idx, base_date_str in enumerate(mapped_dates):
+                    a_day = df_sch_current[(df_sch_current['Date'] == base_date_str) & (df_sch_current[self.emp_col] == agent)]
+                    if a_day.empty:
+                        off_days.append(idx)
+                        continue
+                    shift_ass = str(a_day.iloc[0].get('Shift Assignment', ''))
+                    if "Off" in shift_ass or "Time" in shift_ass:
+                        off_days.append(idx)
+                        continue
+                        
+                    times = re.findall(r'\d{2}/\d{2}/\d{4} \d{1,2}:\d{2} [AP]M', shift_ass)
+                    if len(times) >= 1:
+                        try:
+                            st_dt = datetime.strptime(times[0], '%m/%d/%Y %I:%M %p')
+                            skill = "Phone & Chat"
+                            skill_lower = shift_ass.lower()
+                            if "phone" in skill_lower and "chat" not in skill_lower: skill = "Phone"
+                            elif "chat" in skill_lower and "phone" not in skill_lower: skill = "Chat"
+                            elif "email" in skill_lower: skill = "Email"
                             
-                        # Work day
-                        st_dt = datetime.strptime(day_info["start"], "%H:%M")
-                        end_dt = st_dt + timedelta(hours=9)
+                            starts.append(st_dt.strftime("%H:%M"))
+                            skills.append(skill)
+                        except:
+                            off_days.append(idx)
+                    else:
+                        off_days.append(idx)
                         
-                        b1_s = st_dt + timedelta(hours=1.5)
-                        b1_e = b1_s + timedelta(minutes=15)
-                        l_s = st_dt + timedelta(hours=3.5)
-                        l_e = l_s + timedelta(hours=1)
-                        b2_s = st_dt + timedelta(hours=7.5)
-                        b2_e = b2_s + timedelta(minutes=15)
-                        
-                        start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
-                        end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
-                        
-                        shift_ass = f"{start_str} - {end_str} {day_info['skill']}"
-                        
-                        evts = []
-                        evts.append(f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')}")
-                        evts.append(f"Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')}")
-                        evts.append(f"Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}")
-                        
-                        new_rows.append({
-                            self.emp_col: agent,
-                            'Date': base_date_str,
-                            'Scheduling Period': target_mkt,
-                            'Shift Assignment': shift_ass,
-                            'Shift Events': " | ".join(evts)
-                        })
-                        
+                if not starts: continue
+                
+                from collections import Counter
+                maj_start = Counter(starts).most_common(1)[0][0]
+                maj_skill = Counter(skills).most_common(1)[0][0]
+                
+                profile_key = (tuple(sorted(off_days)), maj_start, maj_skill)
+                if profile_key not in profiles:
+                    profiles[profile_key] = 0
+                profiles[profile_key] += 1
+
+            orig_profiles = profiles.copy()
+            
+            df_sch_base = df_sch_current.copy()
+            cond_base = (df_sch_base['Date'].isin(mapped_dates)) & (df_sch_base['Scheduling Period'].str.contains(m_pattern, na=False, case=False))
+            df_sch_base = df_sch_base[~cond_base]
+            
+            def build_df_from_profiles(profs):
+                new_rows = []
+                emp_counter = 1
+                for (off_days, start, skill), count in profs.items():
+                    for c in range(count):
+                        emp_id = f"Opt_Agent_{emp_counter}"
+                        emp_counter += 1
+                        for idx, base_date_str in enumerate(mapped_dates):
+                            if idx in off_days:
+                                new_rows.append({
+                                    self.emp_col: emp_id,
+                                    'Date': base_date_str,
+                                    'Scheduling Period': target_mkt,
+                                    'Shift Assignment': 'Off',
+                                    'Shift Events': ''
+                                })
+                            else:
+                                st_dt = datetime.strptime(start, "%H:%M")
+                                end_dt = st_dt + timedelta(hours=9)
+                                b1_s = st_dt + timedelta(hours=1.5)
+                                b1_e = b1_s + timedelta(minutes=15)
+                                l_s = st_dt + timedelta(hours=3.5)
+                                l_e = l_s + timedelta(hours=1)
+                                b2_s = st_dt + timedelta(hours=7.5)
+                                b2_e = b2_s + timedelta(minutes=15)
+                                
+                                start_str = f"{base_date_str} {st_dt.strftime('%I:%M %p')}"
+                                end_str = f"{base_date_str} {end_dt.strftime('%I:%M %p')}"
+                                shift_ass = f"{start_str} - {end_str} {skill}"
+                                
+                                evts = []
+                                evts.append(f"Break {base_date_str} {b1_s.strftime('%I:%M %p')} - {base_date_str} {b1_e.strftime('%I:%M %p')}")
+                                evts.append(f"Lunch {base_date_str} {l_s.strftime('%I:%M %p')} - {base_date_str} {l_e.strftime('%I:%M %p')}")
+                                evts.append(f"Break {base_date_str} {b2_s.strftime('%I:%M %p')} - {base_date_str} {b2_e.strftime('%I:%M %p')}")
+                                
+                                new_rows.append({
+                                    self.emp_col: emp_id,
+                                    'Date': base_date_str,
+                                    'Scheduling Period': target_mkt,
+                                    'Shift Assignment': shift_ass,
+                                    'Shift Events': " | ".join(evts)
+                                })
+                df_test = df_sch_base.copy()
                 if new_rows:
                     df_new = pd.DataFrame(new_rows)
                     for col in df_test.columns:
@@ -2583,11 +2598,9 @@ class WFMApp(ctk.CTk):
                             df_new[col] = ""
                     df_test = pd.concat([df_test, df_new], ignore_index=True)
                 return df_test
-
-            # Base baseline
+                
             self.lbl_opt_progress.configure(text="Calculating baseline...")
-            base_df = build_dataframe_from_schedules(agent_schedules)
-            
+            base_df = build_df_from_profiles(profiles)
             res_base_df = self.core_math_engine(df_forecast, base_df, target_markets, market_hours, tb_dates[0], tb_dates[-1])
             if res_base_df.empty:
                 self.lbl_opt_progress.configure(text="No baseline data.")
@@ -2598,251 +2611,167 @@ class WFMApp(ctk.CTk):
             def get_overall_sla(res_df):
                 if res_df.empty or res_df['Volume'].sum() == 0: return 0.0
                 return np.average(res_df['SLA'], weights=res_df['Volume'])
-
+                
             best_sla = get_overall_sla(res_base_df)
-            best_schedules = agent_schedules
+            best_profiles = profiles.copy()
             best_res_df = res_base_df
             
-            # Find optimization moves
-            moves_made = 0
-            MAX_MOVES = 30 # Cap to keep it within 2-3 mins 30 moves is still significant
+            import itertools
+            valid_target_profiles = []
+            possible_off_pairs = list(itertools.combinations(range(7), 2))
+            all_skills = set(k[2] for k in profiles.keys())
             
-            # Map of agent's original sch format
-            orig_agent_configs = {}
-            for agent, sch in agent_schedules.items():
-                orig_agent_configs[agent] = {i: (sch[i]["start"] if isinstance(sch[i], dict) else sch[i]) for i in range(7)}
+            for off_pair in possible_off_pairs:
+                working_days = [i for i in range(7) if i not in off_pair]
+                val_starts = None
+                for wd in working_days:
+                    if val_starts is None: val_starts = set(day_valid_starts[wd])
+                    else: val_starts = val_starts.intersection(set(day_valid_starts[wd]))
+                for st in sorted(list(val_starts)):
+                    for sk in all_skills:
+                        valid_target_profiles.append((tuple(off_pair), st, sk))
+                        
+            def get_profile_active_ints(prof_key):
+                off_days, start, skill = prof_key
+                st_dt = datetime.strptime(start, "%H:%M")
+                b1_s = st_dt + timedelta(hours=1.5)
+                b1_e = b1_s + timedelta(minutes=15)
+                l_s = st_dt + timedelta(hours=3.5)
+                l_e = l_s + timedelta(hours=1)
+                b2_s = st_dt + timedelta(hours=7.5)
+                b2_e = b2_s + timedelta(minutes=15)
+                
+                ints = []
+                curr = st_dt
+                end_dt = st_dt + timedelta(hours=9)
+                while curr < end_dt:
+                    if not ((b1_s <= curr < b1_e) or (l_s <= curr < l_e) or (b2_s <= curr < b2_e)):
+                        ints.append(curr.strftime("%H:%M"))
+                    curr += timedelta(minutes=15)
+                    
+                active = []
+                for i in range(7):
+                    if i not in off_days:
+                        for t in ints:
+                            active.append((i, t))
+                return active
+                
+            profile_active_cache = {}
+            
+            MAX_MOVES = 30
+            moves_made = 0
             
             for iteration in range(MAX_MOVES):
                 self.lbl_opt_progress.configure(text=f"Optimization Iteration {iteration+1} (Current SLA: {best_sla*100:.2f}%)")
                 
-                best_move = None
-                best_move_sla = best_sla
-                best_test_schedules = None
-                
                 daily_vars = []
                 for _, row in best_res_df.iterrows():
                     d_str = row['Interval'].strftime("%Y-%m-%d")
-                    daily_vars.append({
-                        "date_idx": tb_dates.index(d_str) if d_str in tb_dates else -1,
-                        "time": row['Interval'].strftime("%H:%M"),
-                        "var": row['Head_Variance']
-                    })
-                    
-                sorted_vars = sorted([x for x in daily_vars if x["date_idx"] != -1], key=lambda x: x["var"])
-                deficits = [x for x in sorted_vars if x["var"] < 0][:30]
+                    d_idx = tb_dates.index(d_str) if d_str in tb_dates else -1
+                    if d_idx != -1:
+                        daily_vars.append({
+                            "date_idx": d_idx,
+                            "time": row['Interval'].strftime("%H:%M"),
+                            "var": row['Head_Variance']
+                        })
+                        
+                var_map = {(d["date_idx"], d["time"]): d["var"] for d in daily_vars}
+                sorted_vars = sorted(daily_vars, key=lambda x: x["var"])
                 surpluses = [x for x in sorted_vars if x["var"] > 0][-30:]
-                surpluses.reverse()
+                
+                surplus_profiles = []
+                for p_key, count in best_profiles.items():
+                    if count <= 0: continue
+                    if p_key not in profile_active_cache: profile_active_cache[p_key] = get_profile_active_ints(p_key)
+                    p_active = profile_active_cache[p_key]
+                    for surp in surpluses:
+                        if (surp["date_idx"], surp["time"]) in p_active:
+                            surplus_profiles.append(p_key)
+                            break
+                            
+                candidates = []
+                for s_prof in surplus_profiles:
+                    for t_prof in valid_target_profiles:
+                        if t_prof[2] != s_prof[2]: continue
+                        if t_prof == s_prof: continue
+                        if t_prof not in profile_active_cache: profile_active_cache[t_prof] = get_profile_active_ints(t_prof)
+                        
+                        s_active = profile_active_cache[s_prof]
+                        t_active = profile_active_cache[t_prof]
+                        
+                        score = 0
+                        all_ints = set(s_active + t_active)
+                        for dt in all_ints:
+                            v = var_map.get(dt, 0)
+                            new_v = v
+                            if dt in s_active: new_v -= 1
+                            if dt in t_active: new_v += 1
+                            score += abs(v) - abs(new_v)
+                        if score > 0:
+                            candidates.append((score, s_prof, t_prof))
+                            
+                candidates.sort(key=lambda x: x[0], reverse=True)
                 
                 if mode == "fast":
-                    best_score = -9999
-                    best_candidate = None
-                    
-                    def get_active_ints(start_time):
-                        st_dt = datetime.strptime(start_time, "%H:%M")
-                        b1_s = st_dt + timedelta(hours=1.5)
-                        b1_e = b1_s + timedelta(minutes=15)
-                        l_s = st_dt + timedelta(hours=3.5)
-                        l_e = l_s + timedelta(hours=1)
-                        b2_s = st_dt + timedelta(hours=7.5)
-                        b2_e = b2_s + timedelta(minutes=15)
+                    if candidates:
+                        _, s_prof, t_prof = candidates[0]
+                        best_profiles[s_prof] -= 1
+                        if t_prof not in best_profiles: best_profiles[t_prof] = 0
+                        best_profiles[t_prof] += 1
                         
-                        ints = []
-                        curr = st_dt
-                        end_dt = st_dt + timedelta(hours=9)
-                        while curr < end_dt:
-                            if (b1_s <= curr < b1_e) or (l_s <= curr < l_e) or (b2_s <= curr < b2_e):
-                                pass
-                            else:
-                                ints.append(curr.strftime("%H:%M"))
-                            curr += timedelta(minutes=15)
-                        return ints
-
-                    var_map = {}
-                    for d in daily_vars:
-                        if d["date_idx"] != -1:
-                            var_map[(d["date_idx"], d["time"])] = d["var"]
-                            
-                    for surp in surpluses:
-                        s_day = surp["date_idx"]
-                        s_time = surp["time"]
-                        s_time_mins = int(s_time.split(":")[0])*60 + int(s_time.split(":")[1])
-                        
-                        for def_int in deficits:
-                            d_day = def_int["date_idx"]
-                            
-                            if s_day == d_day:
-                                for agent in agents:
-                                    sch = best_schedules[agent]
-                                    if isinstance(sch[s_day], dict):
-                                        a_start = sch[s_day]["start"]
-                                        a_start_mins = int(a_start.split(":")[0])*60 + int(a_start.split(":")[1])
-                                        if a_start_mins <= s_time_mins <= a_start_mins + 9*60:
-                                            valid_starts = wd_starts if datetime.strptime(tb_dates[s_day], "%Y-%m-%d").weekday() < 5 else we_starts
-                                            for test_start in valid_starts:
-                                                if test_start == a_start: continue
-                                                
-                                                score = 0
-                                                ints_old = get_active_ints(a_start)
-                                                ints_new = get_active_ints(test_start)
-                                                
-                                                all_ints = set(ints_old + ints_new)
-                                                for t in all_ints:
-                                                    v = var_map.get((s_day, t), 0)
-                                                    old_abs = abs(v)
-                                                    new_v = v
-                                                    if t in ints_old: new_v -= 1
-                                                    if t in ints_new: new_v += 1
-                                                    new_abs = abs(new_v)
-                                                    score += (old_abs - new_abs)
-                                                    
-                                                if score > best_score:
-                                                    best_score = score
-                                                    best_candidate = (agent, s_day, test_start, "shift")
-                            else:
-                                for agent in agents:
-                                    sch = best_schedules[agent]
-                                    if isinstance(sch[s_day], dict) and sch[d_day] == "Off":
-                                        valid_starts = wd_starts if datetime.strptime(tb_dates[d_day], "%Y-%m-%d").weekday() < 5 else we_starts
-                                        if not valid_starts: continue
-                                        a_start = sch[s_day]["start"]
-                                        test_start = valid_starts[0]
-                                        
-                                        score = 0
-                                        ints_old = get_active_ints(a_start)
-                                        ints_new = get_active_ints(test_start)
-                                        
-                                        for t in ints_old:
-                                            v = var_map.get((s_day, t), 0)
-                                            score += abs(v) - abs(v - 1)
-                                        for t in ints_new:
-                                            v = var_map.get((d_day, t), 0)
-                                            score += abs(v) - abs(v + 1)
-                                            
-                                        if score > best_score:
-                                            best_score = score
-                                            best_candidate = (agent, s_day, d_day, test_start, "swap")
-                    
-                    if best_candidate and best_score > 0:
-                        test_sch = {a: best_schedules[a].copy() for a in agents}
-                        agent = best_candidate[0]
-                        if best_candidate[-1] == "shift":
-                            s_day = best_candidate[1]
-                            test_start = best_candidate[2]
-                            test_sch[agent][s_day] = test_sch[agent][s_day].copy()
-                            test_sch[agent][s_day]["start"] = test_start
-                        else:
-                            s_day = best_candidate[1]
-                            d_day = best_candidate[2]
-                            test_start = best_candidate[3]
-                            test_sch[agent][d_day] = test_sch[agent][s_day].copy()
-                            test_sch[agent][d_day]["start"] = test_start
-                            test_sch[agent][s_day] = "Off"
-                            
-                        df_test = build_dataframe_from_schedules(test_sch)
+                        df_test = build_df_from_profiles(best_profiles)
                         res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
-                        test_sla = get_overall_sla(res_test)
-                        
-                        best_sla = test_sla
-                        best_schedules = test_sch
+                        best_sla = get_overall_sla(res_test)
                         best_res_df = res_test
                         moves_made += 1
                     else:
-                        break # No candidate found
-                else:
-                    # Deep Mode
-                    tested_agents = set()
+                        break
+                else: 
                     found_improvement = False
-                    
-                    for surp in surpluses:
-                        s_day = surp["date_idx"]
-                        s_time = surp["time"]
-                        s_time_mins = int(s_time.split(":")[0])*60 + int(s_time.split(":")[1])
-                        if found_improvement: break
+                    best_move_sla = best_sla
+                    for _, s_prof, t_prof in candidates[:50]:
+                        test_profiles = best_profiles.copy()
+                        test_profiles[s_prof] -= 1
+                        if t_prof not in test_profiles: test_profiles[t_prof] = 0
+                        test_profiles[t_prof] += 1
                         
-                        for def_int in deficits:
-                            d_day = def_int["date_idx"]
-                            if s_day == d_day:
-                                for agent in agents:
-                                    if agent in tested_agents: continue
-                                    sch = best_schedules[agent]
-                                    if isinstance(sch[s_day], dict):
-                                        a_start = sch[s_day]["start"]
-                                        a_start_mins = int(a_start.split(":")[0])*60 + int(a_start.split(":")[1])
-                                        
-                                        if a_start_mins <= s_time_mins <= a_start_mins + 9*60:
-                                            valid_starts = wd_starts if datetime.strptime(tb_dates[s_day], "%Y-%m-%d").weekday() < 5 else we_starts
-                                            
-                                            for test_start in valid_starts:
-                                                if test_start == a_start: continue
-                                                
-                                                test_sch = {a: best_schedules[a].copy() for a in agents}
-                                                test_sch[agent][s_day] = test_sch[agent][s_day].copy()
-                                                test_sch[agent][s_day]["start"] = test_start
-                                                
-                                                df_test = build_dataframe_from_schedules(test_sch)
-                                                res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
-                                                test_sla = get_overall_sla(res_test)
-                                                
-                                                if test_sla > best_move_sla + (0.0001):
-                                                    best_move_sla = test_sla
-                                                    best_test_schedules = test_sch
-                                                    best_res_df = res_test
-                                                    found_improvement = True
-                                                    tested_agents.add(agent)
-                                                    break
-                                    if found_improvement: break
-                            if found_improvement: break
-                            
+                        df_test = build_df_from_profiles(test_profiles)
+                        res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
+                        test_sla = get_overall_sla(res_test)
+                        
+                        if test_sla > best_move_sla + 0.0001:
+                            best_move_sla = test_sla
+                            best_res_df = res_test
+                            best_profiles = test_profiles
+                            found_improvement = True
+                            break
                     if found_improvement:
                         best_sla = best_move_sla
-                        best_schedules = best_test_schedules
                         moves_made += 1
                     else:
-                        for surp in surpluses:
-                            if found_improvement: break
-                            s_day = surp["date_idx"]
-                            
-                            for def_int in deficits:
-                                if found_improvement: break
-                                d_day = def_int["date_idx"]
-                                if s_day == d_day: continue
-                                
-                                for agent in agents:
-                                    if agent in tested_agents: continue
-                                    sch = best_schedules[agent]
-                                    
-                                    if isinstance(sch[s_day], dict) and sch[d_day] == "Off":
-                                        test_sch = {a: best_schedules[a].copy() for a in agents}
-                                        test_sch[agent][d_day] = test_sch[agent][s_day].copy()
-                                        valid_starts = wd_starts if datetime.strptime(tb_dates[d_day], "%Y-%m-%d").weekday() < 5 else we_starts
-                                        if not valid_starts: continue
-                                        if test_sch[agent][d_day]["start"] not in valid_starts:
-                                            test_sch[agent][d_day]["start"] = valid_starts[0]
-                                        test_sch[agent][s_day] = "Off"
-                                        
-                                        df_test = build_dataframe_from_schedules(test_sch)
-                                        res_test = self.core_math_engine(df_forecast, df_test, target_markets, market_hours, tb_dates[0], tb_dates[-1])
-                                        test_sla = get_overall_sla(res_test)
-                                        
-                                        if test_sla > best_move_sla + (0.0001):
-                                            best_move_sla = test_sla
-                                            best_test_schedules = test_sch
-                                            best_res_df = res_test
-                                            found_improvement = True
-                                            tested_agents.add(agent)
-                                            break
-                                            
-                        if found_improvement:
-                            best_sla = best_move_sla
-                            best_schedules = best_test_schedules
-                            moves_made += 1
-                        else:
-                            break
+                        break
                         
-            self.lbl_opt_progress.configure(text=f"Optimization Complete! Made {moves_made} optimal moves.")
+            moves_log = {}
+            orig = orig_profiles.copy()
+            final = best_profiles.copy()
+            for p in list(orig.keys()):
+                if p in final:
+                    common = min(orig[p], final[p])
+                    orig[p] -= common
+                    final[p] -= common
+            sources = []
+            for p, count in orig.items():
+                for _ in range(count): sources.append(p)
+            destinations = []
+            for p, count in final.items():
+                for _ in range(count): destinations.append(p)
+            for i in range(min(len(sources), len(destinations))):
+                s = sources[i]
+                d = destinations[i]
+                moves_log[(s, d)] = moves_log.get((s, d), 0) + 1
             
-            # Post-processing UI updates
-            self.render_opt_results(orig_agent_configs, best_schedules, res_base_df, best_res_df, tb_dates)
+            self.lbl_opt_progress.configure(text=f"Optimization Complete! Made {moves_made} optimal moves.")
+            self.render_opt_results(moves_log, res_base_df, best_res_df, tb_dates)
             
         except Exception as e:
             self.lbl_opt_progress.configure(text=f"Error: {e}")
@@ -2852,40 +2781,37 @@ class WFMApp(ctk.CTk):
             if hasattr(self, 'btn_opt_run_fast'): self.btn_opt_run_fast.configure(state="normal")
             if hasattr(self, 'btn_opt_run_deep'): self.btn_opt_run_deep.configure(state="normal")
             
-    def render_opt_results(self, orig_configs, best_schedules, base_df, opt_df, tb_dates):
-        # 1. Recommended Actions Table
+    def render_opt_results(self, moves_log, base_df, opt_df, tb_dates):
         for w in self.opt_actions_frame.winfo_children(): w.destroy()
         
-        headers = ["Agent Name", "Old Shift & Days Off", "Recommended Shift & Days Off"]
+        headers = ["Original Shift Profile", "Recommended Shift Profile", "FTEs to Move"]
         for col, text in enumerate(headers):
             ctk.CTkLabel(self.opt_actions_frame, text=text, font=ctk.CTkFont(weight="bold")).grid(row=0, column=col, padx=10, pady=5)
             
         row_idx = 1
-        days_map = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        for agent in orig_configs.keys():
-            old = orig_configs[agent]
-            new = {i: (best_schedules[agent][i]["start"] if isinstance(best_schedules[agent][i], dict) else best_schedules[agent][i]) for i in range(7)}
+        day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        date_objs = [datetime.strptime(d, "%Y-%m-%d") for d in tb_dates]
+        day_of_week_idx = [d.weekday() for d in date_objs]
+        
+        def get_profile_str(key):
+            off_days, start, _ = key
+            if not off_days: return f"{start} | Off: None"
+            off_str = ",".join([day_names[day_of_week_idx[i]] for i in off_days])
+            return f"{start} | Off: {off_str}"
             
-            if old != new:
-                # Format to string
-                old_off = [days_map[i] for i in range(7) if old[i] == "Off"]
-                old_starts = set([old[i] for i in range(7) if old[i] != "Off"])
+        for (s_prof, t_prof), count in moves_log.items():
+            if count > 0:
+                old_str = get_profile_str(s_prof)
+                new_str = get_profile_str(t_prof)
                 
-                new_off = [days_map[i] for i in range(7) if new[i] == "Off"]
-                new_starts = set([new[i] for i in range(7) if new[i] != "Off"])
-                
-                old_str = f"Starts: {','.join(old_starts) if old_starts else 'N/A'} | Off: {','.join(old_off)}"
-                new_str = f"Starts: {','.join(new_starts) if new_starts else 'N/A'} | Off: {','.join(new_off)}"
-                
-                ctk.CTkLabel(self.opt_actions_frame, text=agent).grid(row=row_idx, column=0, padx=10, pady=2, sticky="w")
-                ctk.CTkLabel(self.opt_actions_frame, text=old_str, text_color="gray").grid(row=row_idx, column=1, padx=10, pady=2, sticky="w")
-                ctk.CTkLabel(self.opt_actions_frame, text=new_str, text_color="green").grid(row=row_idx, column=2, padx=10, pady=2, sticky="w")
+                ctk.CTkLabel(self.opt_actions_frame, text=old_str, text_color="gray").grid(row=row_idx, column=0, padx=10, pady=2, sticky="w")
+                ctk.CTkLabel(self.opt_actions_frame, text=new_str, text_color="green").grid(row=row_idx, column=1, padx=10, pady=2, sticky="w")
+                ctk.CTkLabel(self.opt_actions_frame, text=f"{count} FTEs", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=2, padx=10, pady=2)
                 row_idx += 1
                 
         if row_idx == 1:
             ctk.CTkLabel(self.opt_actions_frame, text="No schedule changes were recommended (already optimal).").grid(row=row_idx, column=0, columnspan=3, pady=10)
             
-        # 2. Daily SLA Table
         for w in self.opt_sla_frame.winfo_children(): w.destroy()
         headers = ["Date", "Baseline SLA", "Optimized SLA"]
         for col, text in enumerate(headers):
@@ -2906,7 +2832,6 @@ class WFMApp(ctk.CTk):
             color = "green" if o_sla >= 0.8 else "red"
             ctk.CTkLabel(self.opt_sla_frame, text=f"{o_sla*100:.2f}%", text_color=color).grid(row=i+1, column=2, padx=10, pady=5)
             
-        # Total
         b_sla_tot = np.average(base_df['SLA'], weights=base_df['Volume']) if base_df['Volume'].sum() > 0 else 0
         o_sla_tot = np.average(opt_df['SLA'], weights=opt_df['Volume']) if opt_df['Volume'].sum() > 0 else 0
         
@@ -2915,7 +2840,6 @@ class WFMApp(ctk.CTk):
         ctk.CTkLabel(self.opt_sla_frame, text=f"{b_sla_tot*100:.2f}%", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=1, padx=10, pady=5)
         ctk.CTkLabel(self.opt_sla_frame, text=f"{o_sla_tot*100:.2f}%", text_color="green" if o_sla_tot >= 0.8 else "red", font=ctk.CTkFont(weight="bold")).grid(row=row_idx, column=2, padx=10, pady=5)
         
-        # 3. Interval Heatmap
         for w in self.opt_heatmap_frame.winfo_children(): w.destroy()
         self.render_heatmap(opt_df, parent_frame=self.opt_heatmap_frame)
 
